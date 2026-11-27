@@ -1,0 +1,1858 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+namespace MiniGameWindow
+{
+    public sealed class GameWindow : Form
+    {
+        private const string GamePageBaseAddress = "https://www.4399.com/flash/";
+        private const string FishingGamePage = "62436.htm";
+        private const string FishingGameAddress = GamePageBaseAddress + FishingGamePage;
+        private const string FishingFramePath = "/upload_swf/ftp10/fanyiss/20130503/2/jifen2.htm";
+        private const string LegacyFlashCheckAddress = "https://www.4399.com/jss/flashopen1.js";
+        private const string GamePlaySuffixPattern = @"_[1-4]";
+        private const string GamePagePattern = @"(?<id>[1-9][0-9]{0,9})(?:" + GamePlaySuffixPattern + @")?\.htm";
+        private const int MaxGamePageBytes = 1024 * 1024;
+        private const string CatalogImageBaseAddress = "https://imga999.5054399.com/upload_pic/";
+        private const string CatalogPageAddress = "https://www.4399.com/special/285_n_";
+        private const int FirstCatalogPage = 2;
+        private const int CatalogBatchSize = 30;
+        private const string SearchPageAddress = "https://so2.4399.com/search/search.php?sort=rel&k=";
+        private const string Login4399Address = "https://my.4399.com/account/login";
+        private const string LoginRequiredText = "请登录4399";
+        private const string BlankPageAddress = "about:blank";
+        private const string WindowCaption = "游戏小窗";
+        private const string PlayerCaption = "← 返回  |  " + WindowCaption;
+        private const int GameIconSize = 32;
+        private const int IconDrawingSize = 62;
+        private const int BackCaptionWidth = 66;
+        private const int CaptionHit = 2;
+        private const int SetCursorMessage = 0x0020;
+        private const int CaptionLeftButtonDown = 0x00A1;
+        private const int RestoreWindow = 9;
+        private const int SystemCommandMessage = 0x0112;
+        private const int SystemCommandMask = 0xFFF0;
+        private const int SystemCommandStep = 0x10;
+        private const int FirstOpacityCommand = 0x5010;
+        private const uint MenuString = 0x0000;
+        private const uint MenuPopup = 0x0010;
+        private const uint MenuByPosition = 0x0400;
+
+        private static readonly int[] OpacityPercentages = { 100, 90, 80, 70, 60, 50, 40, 30, 20 };
+
+        private readonly string gameListPath;
+        private readonly string coverCachePath;
+        private readonly SemaphoreSlim coverSlots = new SemaphoreSlim(4);
+        private readonly string browserDataPath;
+        private readonly string gameViewScriptPath;
+        private readonly string flashGameScriptPath;
+        private readonly string gameAdScriptPath;
+        private readonly string loginViewScriptPath;
+        private readonly TableLayoutPanel library;
+        private readonly Panel player;
+        private readonly Label pageStatus;
+        private readonly Label homeStatus;
+        private readonly Button loginButton;
+        private readonly Button importButton;
+        private readonly FlowLayoutPanel tiles;
+        private readonly ContextMenuStrip gameMenu;
+        private readonly GameEntry[] defaultGames;
+        private readonly GameEntry[] importCatalog;
+        private List<GameEntry> games;
+        private bool gameListReadable = true;
+        private Button selectedHomeButton;
+        private string requestedPageAddress;
+        private string loadedPageAddress;
+        private ulong? navigationId;
+        private WebView2 browser;
+        private bool loginOpenedManually;
+        private WindowShortcuts shortcuts;
+        private IntPtr opacityMenu;
+        private bool openingPage;
+        private FormWindowState expandedState = FormWindowState.Normal;
+
+        public static void Run(string folder)
+        {
+            using (var singleInstance = new Mutex(false, @"Local\MiniGameWindow.v1"))
+            {
+                try
+                {
+                    if (!singleInstance.WaitOne(0))
+                    {
+                        MessageBox.Show("游戏小窗已打开。可以从任务栏恢复窗口。", "游戏小窗");
+                        return;
+                    }
+                }
+                catch (AbandonedMutexException)
+                {
+                    // 上次退出时未释放互斥锁，本次已取得所有权。
+                }
+
+                try
+                {
+                    Application.EnableVisualStyles();
+                    Application.SetCompatibleTextRenderingDefault(false);
+                    using (var window = new GameWindow(folder))
+                        Application.Run(window);
+                }
+                finally
+                {
+                    singleInstance.ReleaseMutex();
+                }
+            }
+        }
+
+        private GameWindow(string folder)
+        {
+            var appData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MiniGameWindow");
+            gameListPath = Path.Combine(appData, "GameList.tsv");
+            coverCachePath = Path.Combine(appData, "Covers");
+            browserDataPath = Path.Combine(appData, "WebView2");
+            gameViewScriptPath = Path.Combine(folder, "Show4399Game.js");
+            flashGameScriptPath = Path.Combine(folder, "Show4399FlashGame.js");
+            gameAdScriptPath = Path.Combine(folder, "Hide4399GameAds.js");
+            loginViewScriptPath = Path.Combine(folder, "Show4399Login.js");
+            Text = WindowCaption;
+            StartPosition = FormStartPosition.CenterScreen;
+            FormBorderStyle = FormBorderStyle.Sizable;
+            Size = new Size(440, 325);
+            MinimumSize = new Size(300, 240);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            BackColor = Color.FromArgb(241, 244, 238);
+            Opacity = 0.50;
+
+            library = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = BackColor
+            };
+            library.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            library.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+            library.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+            var libraryBar = new Panel { Dock = DockStyle.Fill, Margin = new Padding(12, 6, 12, 0) };
+            loginButton = new Button
+            {
+                Dock = DockStyle.Right, Text = "登录4399", Width = 74,
+                FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false, Cursor = Cursors.Hand,
+                BackColor = Color.White, ForeColor = Color.FromArgb(33, 55, 42)
+            };
+            loginButton.FlatAppearance.BorderColor = Color.FromArgb(215, 226, 215);
+            loginButton.Click += delegate
+            {
+                loginOpenedManually = true;
+                OpenPage(loginButton, Login4399Address);
+            };
+            var clearButton = new Button
+            {
+                Dock = DockStyle.Left, Text = "清除后台", Width = 70,
+                FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false, Cursor = Cursors.Hand,
+                BackColor = Color.White, ForeColor = Color.FromArgb(33, 55, 42)
+            };
+            clearButton.FlatAppearance.BorderColor = Color.FromArgb(215, 226, 215);
+            clearButton.Click += delegate { ClearGameBackground(); };
+            importButton = new Button
+            {
+                Dock = DockStyle.Right, Text = "导入4399游戏", Width = 98,
+                FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false, Cursor = Cursors.Hand,
+                BackColor = Color.White, ForeColor = Color.FromArgb(33, 55, 42)
+            };
+            importButton.FlatAppearance.BorderColor = Color.FromArgb(215, 226, 215);
+            importButton.Click += delegate { ShowImportDialog(); };
+            homeStatus = new Label
+            {
+                Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, AutoEllipsis = true,
+                ForeColor = Color.FromArgb(33, 55, 42)
+            };
+            libraryBar.Controls.Add(homeStatus);
+            libraryBar.Controls.Add(clearButton);
+            libraryBar.Controls.Add(importButton);
+            libraryBar.Controls.Add(loginButton);
+            library.Controls.Add(libraryBar, 0, 0);
+
+            tiles = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill, AutoScroll = true, WrapContents = true, Margin = Padding.Empty,
+                BackColor = BackColor, Padding = new Padding(8)
+            };
+
+            gameMenu = new ContextMenuStrip();
+            var pinItem = gameMenu.Items.Add("置顶", null, delegate { TogglePinnedGame(gameMenu.SourceControl as Button); });
+            gameMenu.Items.Add("从列表移除", null, delegate { RemoveGame(gameMenu.SourceControl as Button); });
+            gameMenu.Opening += delegate(object sender, System.ComponentModel.CancelEventArgs args)
+            {
+                var tile = gameMenu.SourceControl as Button;
+                args.Cancel = !gameListReadable || tile == null;
+                if (!args.Cancel)
+                    pinItem.Text = ((GameEntry)tile.Tag).IsPinned ? "取消置顶" : "置顶";
+            };
+            Disposed += delegate { gameMenu.Dispose(); };
+
+            defaultGames = new[]
+            {
+                new GameEntry("植物大战\n僵尸H5", "242044_3.htm",
+                    () => CreateSproutIcon(Color.FromArgb(219, 239, 217), Color.FromArgb(49, 109, 63)),
+                    keywords: "塔防 策略 植物 僵尸 初代", thumbnail: CatalogImageBaseAddress + "2024/6/27/4399_11154408081.jpg"),
+                new GameEntry("杂交植物\n大战僵尸", "249857_3.htm",
+                    () => CreateSproutIcon(Color.FromArgb(241, 229, 251), Color.FromArgb(114, 61, 143)),
+                    keywords: "塔防 策略 植物 僵尸 杂交版", thumbnail: CatalogImageBaseAddress + "2025/4/10/4399_15275235777.jpg"),
+                new GameEntry("植物大战\n僵尸3D版", "256363_2.htm",
+                    () => CreateSproutIcon(Color.FromArgb(221, 242, 240), Color.FromArgb(40, 116, 120)),
+                    keywords: "塔防 策略 植物 僵尸 3D", thumbnail: CatalogImageBaseAddress + "2025/11/21/4399_14393013314.jpg"),
+                new GameEntry("双人植物\n大战僵尸", "234553_2.htm",
+                    () => CreateSproutIcon(Color.FromArgb(249, 236, 208), Color.FromArgb(155, 102, 43)),
+                    keywords: "塔防 策略 植物 僵尸 双人", thumbnail: CatalogImageBaseAddress + "2023/5/31/4399_16360281202.jpg"),
+                new GameEntry("超级植物\n僵尸大战", "249442_3.htm",
+                    () => CreateSproutIcon(Color.FromArgb(246, 230, 219), Color.FromArgb(164, 74, 49)),
+                    keywords: "塔防 策略 植物 僵尸", thumbnail: CatalogImageBaseAddress + "2025/3/25/4399_14582905249.jpg"),
+                new GameEntry("皇城突袭H5", "219311_4.htm",
+                    CreateCastleIcon,
+                    keywords: "塔防 策略 皇家守卫军 王国保卫战", thumbnail: CatalogImageBaseAddress + "2021/4/6/4399_17354634008.jpg"),
+                new GameEntry("美食大战\n老鼠H5", "195383_4.htm",
+                    () => CreateTowerIcon(Color.FromArgb(251, 229, 214), Color.FromArgb(174, 87, 48)),
+                    keywords: "塔防 策略", thumbnail: CatalogImageBaseAddress + "2018/2/5/4399_15485211172.jpg"),
+                new GameEntry("小怪兽塔防\n2H5", "226311_4.htm",
+                    () => CreateTowerIcon(Color.FromArgb(221, 237, 251), Color.FromArgb(51, 102, 154)),
+                    keywords: "塔防 策略", thumbnail: CatalogImageBaseAddress + "2013/1/8/4399_08383847771.jpg"),
+                new GameEntry("皇家攻防战\n2H5", "226947_3.htm",
+                    () => CreateTowerIcon(Color.FromArgb(245, 231, 202), Color.FromArgb(151, 101, 48)),
+                    keywords: "塔防 策略", thumbnail: CatalogImageBaseAddress + "2015/6/21/4399_10523264809.jpg"),
+                new GameEntry("猫咪王国\n保卫战", "225879_2.htm",
+                    () => CreateTowerIcon(Color.FromArgb(247, 226, 236), Color.FromArgb(150, 67, 110)),
+                    keywords: "塔防 策略", thumbnail: CatalogImageBaseAddress + "2022/3/7/4399_15493063883.jpg")
+            };
+            importCatalog = defaultGames.Concat(new[]
+            {
+                new GameEntry("塔防争霸", "259682_3.htm",
+                    keywords: "塔防 策略", thumbnail: CatalogImageBaseAddress + "2026/4/11/4399_11490362234.jpg"),
+                new GameEntry("合成植物\n大战僵尸", "249364_4.htm",
+                    keywords: "塔防 策略 植物 僵尸 合成", thumbnail: CatalogImageBaseAddress + "2025/3/21/4399_14572876245.jpg"),
+                new GameEntry("格鲁夫村的\n守卫者H5", "226946_2.htm",
+                    keywords: "塔防 策略", thumbnail: CatalogImageBaseAddress + "2012/6/29/4399_13385768767.jpg"),
+                new GameEntry("格鲁夫村的\n守卫者2H5", "226315_4.htm",
+                    keywords: "塔防 策略", thumbnail: CatalogImageBaseAddress + "2014/11/26/4399_13500286300.jpg"),
+                new GameEntry("格鲁夫村的\n守卫者3H5", "225448_3.htm",
+                    keywords: "塔防 策略", thumbnail: CatalogImageBaseAddress + "2015/8/28/4399_10334847926.jpg"),
+                new GameEntry("基地超强防御", "241505_3.htm",
+                    keywords: "塔防 策略", thumbnail: CatalogImageBaseAddress + "2024/6/3/4399_14110025462.jpg"),
+                new GameEntry("坦克大塔防", "228004_2.htm",
+                    keywords: "塔防 策略 坦克", thumbnail: CatalogImageBaseAddress + "2022/6/23/4399_15524482469.jpg"),
+                new GameEntry("陷阱塔防大师", "228952_4.htm",
+                    keywords: "塔防 策略", thumbnail: CatalogImageBaseAddress + "2022/8/8/4399_19142975594.jpg"),
+                new GameEntry("皇家攻防战H5", "225673_4.htm",
+                    keywords: "塔防 策略", thumbnail: CatalogImageBaseAddress + "2013/10/16/4399_17084552860.jpg"),
+                new GameEntry("全民塔防大战", "226741_4.htm",
+                    keywords: "塔防 策略", thumbnail: CatalogImageBaseAddress + "2022/4/18/4399_19290435822.jpg"),
+                new GameEntry("猫猫塔防", "226806_2.htm",
+                    keywords: "塔防 策略", thumbnail: CatalogImageBaseAddress + "2022/4/20/4399_19153382172.jpg"),
+                new GameEntry("正常的塔防游戏", "218055_2.htm",
+                    keywords: "塔防 策略", thumbnail: CatalogImageBaseAddress + "2021/1/28/4399_11180353564.jpg"),
+                new GameEntry("怪物塔防战争", "218699_2.htm",
+                    keywords: "塔防 策略", thumbnail: CatalogImageBaseAddress + "2021/3/5/4399_16212258026.jpg"),
+                new GameEntry("转动塔防", "219308_4.htm",
+                    keywords: "塔防 策略", thumbnail: CatalogImageBaseAddress + "2021/4/6/4399_16564766939.jpg"),
+                new GameEntry("塔防别嚣张", "220264_2.htm",
+                    keywords: "塔防 策略", thumbnail: CatalogImageBaseAddress + "2021/5/29/4399_15520251642.jpg"),
+                new GameEntry("塔防我最强", "221357_4.htm",
+                    keywords: "塔防 策略", thumbnail: CatalogImageBaseAddress + "2021/7/19/4399_15284809881.jpg"),
+                new GameEntry("你没玩过的植物大战僵尸考古版", "222584_3.htm",
+                    keywords: "植物 僵尸 考古版", thumbnail: CatalogImageBaseAddress + "2021/9/15/4399_14041239923.jpg"),
+                new GameEntry("宠物连连看\n3.1H5", "231124_4.htm",
+                    keywords: "益智 休闲 消除", thumbnail: CatalogImageBaseAddress + "2022/11/25/4399_16433324267.jpg"),
+                new GameEntry("果蔬连连看H5", "231169_3.htm",
+                    keywords: "益智 休闲 消除", thumbnail: CatalogImageBaseAddress + "2022/11/28/4399_17094489826.jpg"),
+                new GameEntry("蜡笔小新钓鱼", FishingGamePage,
+                    keywords: "休闲 儿童 钓鱼 Flash", thumbnail: CatalogImageBaseAddress + "2011/6/29/4399_17211351069.jpg"),
+                new GameEntry("割绳子H5版", "142014_2.htm",
+                    keywords: "益智 休闲 解谜", thumbnail: CatalogImageBaseAddress + "2014/8/14/4399_13551073446.jpg"),
+                new GameEntry("小鳄鱼爱洗澡H5", "234480_4.htm",
+                    keywords: "益智 休闲 解谜", thumbnail: CatalogImageBaseAddress + "2023/5/27/4399_10474252932.jpg"),
+                new GameEntry("黄金矿工\n双人版H5", "232532_3.htm",
+                    keywords: "双人 休闲", thumbnail: CatalogImageBaseAddress + "2023/2/15/4399_19272548526.jpg"),
+                new GameEntry("冰娃与火娃7", "260704_4.htm",
+                    keywords: "双人 冒险 闯关 冰火人", thumbnail: CatalogImageBaseAddress + "2026/5/8/4399_11155209277.jpg"),
+                new GameEntry("火柴人打羽毛球3H5", "230745_3.htm",
+                    keywords: "双人 体育", thumbnail: CatalogImageBaseAddress + "2022/11/8/4399_15212732746.jpg")
+            }).ToArray();
+            games = LoadGameList();
+            foreach (var game in games.OrderByDescending(entry => entry.IsPinned))
+                tiles.Controls.Add(CreateLibraryTile(game));
+            selectedHomeButton = tiles.Controls.OfType<Button>().FirstOrDefault();
+            library.Controls.Add(tiles, 0, 1);
+
+            player = new Panel
+            {
+                Dock = DockStyle.Fill, Visible = false,
+                Margin = Padding.Empty, BackColor = Color.FromArgb(27, 18, 6)
+            };
+            pageStatus = new Label
+            {
+                Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter,
+                ForeColor = Color.White, Visible = false
+            };
+            player.Controls.Add(pageStatus);
+            Controls.Add(player);
+            Controls.Add(library);
+        }
+
+        private Button CreateGameTile(GameEntry game)
+        {
+            var icon = game.IconFactory == null
+                ? CreateTowerIcon(Color.FromArgb(221, 237, 251), Color.FromArgb(51, 102, 154))
+                : game.IconFactory();
+            var font = new Font("Microsoft YaHei UI", 8.25F, FontStyle.Regular);
+            var tile = new Button
+            {
+                Text = game.Caption, AccessibleName = game.Title, AutoEllipsis = game.IconFactory == null, UseMnemonic = false,
+                Tag = game,
+                Width = 76, Height = 74, Margin = new Padding(2),
+                Image = icon, TextImageRelation = TextImageRelation.ImageAboveText,
+                ImageAlign = ContentAlignment.MiddleCenter, TextAlign = ContentAlignment.MiddleCenter,
+                Font = font, FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false,
+                Cursor = Cursors.Hand, BackColor = Color.White, ForeColor = Color.FromArgb(33, 55, 42)
+            };
+            tile.FlatAppearance.BorderColor = Color.FromArgb(215, 226, 215);
+            tile.FlatAppearance.MouseOverBackColor = Color.FromArgb(232, 243, 231);
+            tile.FlatAppearance.MouseDownBackColor = Color.FromArgb(219, 236, 221);
+            tile.Disposed += delegate
+            {
+                if (tile.Image != null)
+                    tile.Image.Dispose();
+                font.Dispose();
+            };
+            return tile;
+        }
+
+        private Button CreateLibraryTile(GameEntry game)
+        {
+            var tile = CreateGameTile(game);
+            tile.ContextMenuStrip = gameMenu;
+            tile.Click += delegate { OpenPage(tile, game.Address); };
+            bool coverRequested = false;
+            EventHandler requestCover = async delegate
+            {
+                if (coverRequested || !tile.Visible || tile.IsDisposed)
+                    return;
+
+                coverRequested = true;
+                await LoadThumbnail(tile, coverSlots, () => ReadLibraryThumbnail(game));
+            };
+            tile.HandleCreated += requestCover;
+            tile.VisibleChanged += requestCover;
+            return tile;
+        }
+
+        private sealed class GameEntry
+        {
+            public readonly string Caption;
+            public readonly string Page;
+            public readonly Func<Bitmap> IconFactory;
+            public readonly string Keywords;
+            public readonly string Thumbnail;
+            public readonly bool IsPinned;
+
+            public GameEntry(string caption, string page, Func<Bitmap> iconFactory = null,
+                string keywords = "", string thumbnail = null, bool isPinned = false)
+            {
+                Caption = caption;
+                Page = page;
+                IconFactory = iconFactory;
+                Keywords = keywords;
+                Thumbnail = thumbnail;
+                IsPinned = isPinned;
+            }
+
+            public string Title { get { return Caption.Replace("\n", String.Empty); } }
+            public string Id { get { return Page.Split(new[] { '_', '.' })[0]; } }
+            public string Address { get { return GamePageBaseAddress + Page; } }
+        }
+
+        private List<GameEntry> LoadGameList()
+        {
+            try
+            {
+                var entries = new List<GameEntry>();
+                var ids = new HashSet<string>();
+                foreach (string row in File.ReadAllLines(gameListPath, new UTF8Encoding(false, true)))
+                {
+                    string[] fields = row.Split('\t');
+                    if ((fields.Length != 2 && fields.Length != 4) ||
+                        !Regex.IsMatch(fields[0], @"\A" + GamePagePattern + @"\z") ||
+                        String.IsNullOrWhiteSpace(fields[1]) || fields[1].Length > 120)
+                        throw new InvalidDataException();
+
+                    var known = importCatalog.FirstOrDefault(entry => entry.Page == fields[0] && entry.Title == fields[1]);
+                    string cover = fields.Length == 4 ? NormalizeCoverAddress(fields[2]) : null;
+                    bool isPinned = fields.Length == 4 && fields[3] == "1";
+                    var game = new GameEntry(known == null ? fields[1] : known.Caption, fields[0],
+                        known == null ? null : known.IconFactory, known == null ? "" : known.Keywords,
+                        cover ?? (known == null ? null : known.Thumbnail), isPinned);
+                    if (!ids.Add(game.Id))
+                        throw new InvalidDataException();
+                    entries.Add(game);
+                }
+                return entries;
+            }
+            catch (FileNotFoundException)
+            {
+                return defaultGames.ToList();
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return defaultGames.ToList();
+            }
+            catch (Exception)
+            {
+                gameListReadable = false;
+                importButton.Enabled = false;
+                homeStatus.Text = "游戏列表读取失败";
+                return defaultGames.ToList();
+            }
+        }
+
+        private bool SaveGameList(List<GameEntry> updatedGames, IWin32Window owner)
+        {
+            string temporaryPath = gameListPath + ".tmp";
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(gameListPath));
+                File.WriteAllLines(temporaryPath, updatedGames.Select(game =>
+                    String.Join("\t", game.Page, game.Title, game.Thumbnail ?? "", game.IsPinned ? "1" : "0")),
+                    new UTF8Encoding(false, true));
+                if (File.Exists(gameListPath))
+                    File.Replace(temporaryPath, gameListPath, null);
+                else
+                    File.Move(temporaryPath, gameListPath);
+
+                games = updatedGames;
+                return true;
+            }
+            catch (Exception error)
+            {
+                MessageBox.Show(owner, "游戏列表保存失败。\n" + error.Message, WindowCaption,
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+        }
+
+        private void TogglePinnedGame(Button tile)
+        {
+            if (tile == null || !gameListReadable)
+                return;
+
+            var game = (GameEntry)tile.Tag;
+            var updated = new GameEntry(game.Caption, game.Page, game.IconFactory,
+                game.Keywords, game.Thumbnail, !game.IsPinned);
+            var updatedGames = games.Select(entry => entry == game ? updated : entry).ToList();
+            if (!SaveGameList(updatedGames, this))
+                return;
+
+            tile.Tag = updated;
+            int index = games.OrderByDescending(entry => entry.IsPinned).ToList().IndexOf(updated);
+            tiles.Controls.SetChildIndex(tile, index);
+        }
+
+        private void RemoveGame(Button tile)
+        {
+            if (tile == null || !gameListReadable)
+                return;
+
+            var game = (GameEntry)tile.Tag;
+            var updatedGames = games.Where(entry => entry != game).ToList();
+            if (!SaveGameList(updatedGames, this))
+                return;
+
+            if (requestedPageAddress == game.Address || loadedPageAddress == game.Address)
+                ClearGameBackground();
+            if (selectedHomeButton == tile)
+                selectedHomeButton = null;
+            tile.Dispose();
+            homeStatus.Text = "已移除";
+        }
+
+        private void ShowImportDialog()
+        {
+            using (var dialog = new Form
+            {
+                Text = "导入4399游戏", ClientSize = new Size(432, 360), MinimumSize = new Size(345, 275),
+                AutoScaleMode = AutoScaleMode.Dpi, StartPosition = FormStartPosition.CenterParent,
+                MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false, BackColor = BackColor
+            })
+            using (var cardTips = new ToolTip())
+            using (var checks = new CancellationTokenSource())
+            {
+                var layout = new TableLayoutPanel
+                {
+                    Dock = DockStyle.Fill, Padding = new Padding(8), ColumnCount = 1, RowCount = 4
+                };
+                layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 23));
+                layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 33));
+
+                var searchBar = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(0, 3, 0, 3) };
+                var searchLabel = new Label
+                {
+                    Text = "搜索", Dock = DockStyle.Left, Width = 37, TextAlign = ContentAlignment.MiddleLeft
+                };
+                var searchBox = new TextBox { Dock = DockStyle.Fill, AccessibleName = "搜索游戏", MaxLength = 60 };
+                var onlineSearch = new Button { Dock = DockStyle.Right, Text = "搜索4399", Width = 83 };
+                searchBar.Controls.Add(searchBox);
+                searchBar.Controls.Add(onlineSearch);
+                searchBar.Controls.Add(searchLabel);
+
+                var status = new Label
+                {
+                    Dock = DockStyle.Fill, Margin = Padding.Empty,
+                    AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft
+                };
+                var grid = new FlowLayoutPanel
+                {
+                    Dock = DockStyle.Fill, Margin = Padding.Empty, AutoScroll = true, WrapContents = true
+                };
+                var footer = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(0, 4, 0, 0) };
+                var pasteLink = new Button { Dock = DockStyle.Left, Text = "粘贴网址", Width = 82 };
+                var loadMore = new Button { Dock = DockStyle.Left, Text = "加载更多", Width = 82 };
+                var close = new Button { Dock = DockStyle.Right, Text = "完成", Width = 70, DialogResult = DialogResult.OK };
+                footer.Controls.Add(loadMore);
+                footer.Controls.Add(pasteLink);
+                footer.Controls.Add(close);
+                dialog.CancelButton = close;
+                layout.Controls.Add(searchBar, 0, 0);
+                layout.Controls.Add(status, 0, 1);
+                layout.Controls.Add(grid, 0, 2);
+                layout.Controls.Add(footer, 0, 3);
+                dialog.Controls.Add(layout);
+
+                var cards = new Dictionary<string, CatalogCard>();
+                var thumbnailSlots = new SemaphoreSlim(4);
+                var checkSlots = new SemaphoreSlim(3);
+                var checkToken = checks.Token;
+                var fetchedMatches = new HashSet<string>();
+                string searchFor = null;
+                CatalogBatch lastBatch = null;
+                string loadingText = null;
+                CancellationTokenSource lookup = null;
+                var startingSelection = selectedHomeButton;
+                Action<string> refresh = message =>
+                {
+                    string query = searchBox.Text.Trim();
+                    bool matchesOnlineQuery = lastBatch != null && String.Equals(query, searchFor, StringComparison.OrdinalIgnoreCase);
+                    bool hasMore = !matchesOnlineQuery || lastBatch.HasMore;
+                    loadMore.Enabled = lookup == null && hasMore;
+                    string[] terms = query.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+                    var added = new HashSet<string>(games.Select(entry => entry.Id));
+                    int visible = 0;
+                    int available = 0;
+                    int alreadyAdded = 0;
+
+                    grid.SuspendLayout();
+                    foreach (var card in cards.Values)
+                    {
+                        var game = card.Game;
+                        string searchText = game.Title + " " + game.Keywords + " " + game.Id;
+                        bool matches = terms.All(term => searchText.IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                            (matchesOnlineQuery && fetchedMatches.Contains(game.Id));
+                        bool installed = added.Contains(game.Id);
+                        card.Tile.Parent.Visible = matches && !installed;
+                        if (!matches)
+                            continue;
+                        if (installed)
+                            alreadyAdded++;
+                        else
+                        {
+                            visible++;
+                            if (card.State == CatalogState.Available)
+                                available++;
+                        }
+                    }
+                    grid.ResumeLayout();
+
+                    string emptyText = !matchesOnlineQuery ? "没有匹配的游戏，可搜索4399或粘贴网址" :
+                        hasMore ? "可继续加载更多游戏" : "4399 没有更多结果，可粘贴网址";
+                    status.Text = message ?? loadingText ??
+                        (visible > 0 ? visible + " 款结果，" + available + " 款可添加" :
+                            alreadyAdded > 0 ? "匹配的游戏已在列表中" : emptyText);
+                };
+
+                Action<CatalogCard, CatalogState> showCardState = (card, state) =>
+                {
+                    card.State = state;
+                    string stateText;
+                    switch (state)
+                    {
+                        case CatalogState.Available: stateText = "可添加"; break;
+                        case CatalogState.Unsupported: stateText = "暂未适配"; break;
+                        case CatalogState.Retry: stateText = "检查失败，可重试"; break;
+                        default: stateText = "检查中…"; break;
+                    }
+
+                    var title = card.Game.Title;
+                    card.Tile.Text = title.Length > 0 ? card.Game.Caption : "游戏 " + card.Game.Id;
+                    card.Tile.AccessibleName = card.Tile.Text.Replace("\n", "");
+                    card.Tile.AccessibleDescription = stateText;
+                    card.Status.Text = stateText;
+                    bool clickable = state == CatalogState.Available || state == CatalogState.Retry;
+                    card.Tile.Cursor = card.Status.Cursor = clickable ? Cursors.Hand : Cursors.Default;
+                    cardTips.SetToolTip(card.Tile, card.Tile.AccessibleName + " · " + stateText);
+                };
+
+                Action<CatalogCard> requestThumbnail = async card =>
+                {
+                    string address = card.Game.Thumbnail;
+                    if (address == null || card.ThumbnailRequested || card.Tile.IsDisposed || !card.Tile.Visible)
+                        return;
+
+                    card.ThumbnailRequested = true;
+                    await LoadThumbnail(card.Tile, thumbnailSlots, () => ReadCatalogThumbnail(address));
+                };
+
+                Action<CatalogCard> checkCard = async card =>
+                {
+                    showCardState(card, CatalogState.Checking);
+                    bool acquired = false;
+                    try
+                    {
+                        await checkSlots.WaitAsync(checkToken);
+                        acquired = true;
+                        var candidate = card.Game;
+                        bool supported = false;
+                        var checkedGame = await Task.Run(() =>
+                            Read4399Game(candidate.Page, candidate.Caption, candidate.Thumbnail, out supported), checkToken);
+                        if (checkToken.IsCancellationRequested || dialog.IsDisposed || !dialog.Visible)
+                            return;
+
+                        card.Game = checkedGame;
+                        showCardState(card, supported ? CatalogState.Available : CatalogState.Unsupported);
+                        requestThumbnail(card);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+                    catch (Exception)
+                    {
+                        if (checkToken.IsCancellationRequested || dialog.IsDisposed || !dialog.Visible)
+                            return;
+                        showCardState(card, CatalogState.Retry);
+                    }
+                    finally
+                    {
+                        if (acquired)
+                            checkSlots.Release();
+                    }
+                    refresh(null);
+                };
+
+                Func<GameEntry, CatalogState, CatalogCard> addCard = (game, state) =>
+                {
+                    if (cards.ContainsKey(game.Id))
+                        return null;
+
+                    var tile = CreateGameTile(game);
+                    tile.Dock = DockStyle.Fill;
+                    tile.AutoEllipsis = true;
+                    var cardStatus = new Label
+                    {
+                        Dock = DockStyle.Bottom, Height = 19, TextAlign = ContentAlignment.MiddleCenter,
+                        ForeColor = Color.FromArgb(55, 75, 62), Font = tile.Font
+                    };
+                    var panel = new Panel { Width = 96, Height = 91, Margin = new Padding(2) };
+                    panel.Controls.Add(tile);
+                    panel.Controls.Add(cardStatus);
+                    var card = new CatalogCard(game, tile, cardStatus);
+                    showCardState(card, state);
+                    tile.Click += delegate
+                    {
+                        if (card.State == CatalogState.Retry)
+                            checkCard(card);
+                        else if (card.State == CatalogState.Available && AddGameToLibrary(card.Game, dialog))
+                            refresh("已添加《" + card.Game.Title + "》");
+                    };
+                    cardStatus.Click += delegate { tile.PerformClick(); };
+                    tile.HandleCreated += delegate { requestThumbnail(card); };
+                    tile.VisibleChanged += delegate { requestThumbnail(card); };
+                    cards.Add(game.Id, card);
+                    grid.Controls.Add(panel);
+                    return card;
+                };
+
+                Func<string, bool, Task> loadOnline = async (query, append) =>
+                {
+                    bool continuing = append && lastBatch != null && String.Equals(query, searchFor, StringComparison.OrdinalIgnoreCase);
+                    if (continuing && !lastBatch.HasMore)
+                        return;
+
+                    int page = continuing ? lastBatch.NextPage : (query.Length == 0 ? FirstCatalogPage : 1);
+                    var pending = continuing ? lastBatch.Pending : new GameEntry[0];
+                    if (lookup != null)
+                        lookup.Cancel();
+                    var request = new CancellationTokenSource();
+                    lookup = request;
+                    loadingText = query.Length == 0 ? "正在读取 4399 游戏目录…" : "正在读取 4399 搜索结果…";
+                    refresh(null);
+                    string feedback = null;
+                    var newCards = new List<CatalogCard>();
+                    try
+                    {
+                        var batch = await Task.Run(() => ReadOnlineCatalog(query, page, pending, request.Token));
+                        if (request.IsCancellationRequested || dialog.IsDisposed || !dialog.Visible)
+                            return;
+
+                        if (!continuing)
+                            fetchedMatches.Clear();
+                        fetchedMatches.UnionWith(batch.Games.Select(game => game.Id));
+                        searchFor = query;
+                        lastBatch = batch;
+
+                        grid.SuspendLayout();
+                        try
+                        {
+                            var installed = new HashSet<string>(games.Select(game => game.Id));
+                            foreach (var game in batch.Games)
+                            {
+                                var card = addCard(game, CatalogState.Checking);
+                                if (card != null && !installed.Contains(game.Id))
+                                    newCards.Add(card);
+                            }
+                        }
+                        finally
+                        {
+                            grid.ResumeLayout();
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                    }
+                    catch (Exception)
+                    {
+                        feedback = "4399 暂时无法连接，可再试一次";
+                    }
+                    finally
+                    {
+                        if (lookup == request)
+                        {
+                            lookup = null;
+                            loadingText = null;
+                            if (!dialog.IsDisposed && dialog.Visible)
+                                refresh(feedback);
+                        }
+                        request.Dispose();
+                    }
+
+                    foreach (var card in newCards)
+                        checkCard(card);
+                };
+
+                grid.SuspendLayout();
+                foreach (var game in importCatalog)
+                    addCard(game, CatalogState.Available);
+                grid.ResumeLayout();
+
+                searchBox.TextChanged += delegate { grid.AutoScrollPosition = Point.Empty; refresh(null); };
+                onlineSearch.Click += async delegate { await loadOnline(searchBox.Text.Trim(), false); };
+                loadMore.Click += async delegate { await loadOnline(searchBox.Text.Trim(), true); };
+                searchBox.KeyDown += delegate(object sender, KeyEventArgs args)
+                {
+                    if (args.KeyCode == Keys.Enter)
+                    {
+                        args.SuppressKeyPress = true;
+                        onlineSearch.PerformClick();
+                    }
+                };
+                pasteLink.Click += delegate
+                {
+                    if (ShowLinkImportDialog(dialog))
+                        refresh("已添加《" + selectedHomeButton.AccessibleName + "》");
+                };
+                dialog.Shown += async delegate { await loadOnline(String.Empty, false); };
+                refresh(null);
+                dialog.ActiveControl = searchBox;
+                dialog.ShowDialog(this);
+                checks.Cancel();
+                if (lookup != null)
+                    lookup.Cancel();
+                if (selectedHomeButton != null && selectedHomeButton != startingSelection)
+                    selectedHomeButton.Focus();
+            }
+        }
+
+        private bool AddGameToLibrary(GameEntry game, IWin32Window owner)
+        {
+            if (games.Any(entry => entry.Id == game.Id))
+                return false;
+
+            var tile = CreateLibraryTile(game);
+            var updatedGames = new List<GameEntry>(games) { game };
+            if (!SaveGameList(updatedGames, owner))
+            {
+                tile.Dispose();
+                return false;
+            }
+
+            tiles.Controls.Add(tile);
+            selectedHomeButton = tile;
+            homeStatus.Text = "已导入";
+            return true;
+        }
+
+        private bool ShowLinkImportDialog(IWin32Window owner)
+        {
+            using (var dialog = new Form
+            {
+                Text = "导入4399游戏", ClientSize = new Size(378, 128), AutoScaleMode = AutoScaleMode.Dpi,
+                StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
+                MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false
+            })
+            {
+                var instruction = new Label
+                {
+                    Text = "粘贴 4399 小游戏的详情页或播放页网址", AutoSize = true,
+                    Location = new Point(12, 16)
+                };
+                var addressBox = new TextBox { MaxLength = 2048, Bounds = new Rectangle(12, 43, 354, 24) };
+                var confirm = new Button { Text = "导入", Bounds = new Rectangle(206, 84, 76, 29) };
+                var cancel = new Button
+                {
+                    Text = "取消", DialogResult = DialogResult.Cancel, Bounds = new Rectangle(290, 84, 76, 29)
+                };
+                dialog.AcceptButton = confirm;
+                dialog.CancelButton = cancel;
+                dialog.Controls.AddRange(new Control[] { instruction, addressBox, confirm, cancel });
+                confirm.Click += async delegate
+                {
+                    string link = addressBox.Text.Trim();
+                    Uri address;
+                    Match page = Match.Empty;
+                    if (Uri.TryCreate(link, UriKind.Absolute, out address) &&
+                        (address.Scheme == Uri.UriSchemeHttps || address.Scheme == Uri.UriSchemeHttp) &&
+                        (address.Host == "www.4399.com" || address.Host == "4399.com") &&
+                        address.IsDefaultPort && String.IsNullOrEmpty(address.UserInfo))
+                        page = Regex.Match(address.AbsolutePath, @"\A/flash/(?<page>" + GamePagePattern + @")\z");
+
+                    if (!page.Success)
+                    {
+                        instruction.Text = "请粘贴 4399 小游戏的完整网址。";
+                        addressBox.Focus();
+                        return;
+                    }
+
+                    string id = page.Groups["id"].Value;
+                    if (games.Any(game => game.Id == id))
+                    {
+                        instruction.Text = "这款游戏已在列表中。";
+                        return;
+                    }
+
+                    addressBox.Enabled = false;
+                    confirm.Enabled = false;
+                    instruction.Text = "正在读取 4399 游戏页面…";
+                    try
+                    {
+                        string pageName = page.Groups["page"].Value;
+                        var game = await Task.Run(() => Read4399Game(pageName));
+                        if (dialog.IsDisposed || !dialog.Visible || IsDisposed || Disposing)
+                            return;
+
+                        game = importCatalog.FirstOrDefault(entry => entry.Page == game.Page) ?? game;
+                        if (AddGameToLibrary(game, dialog))
+                            dialog.DialogResult = DialogResult.OK;
+                    }
+                    catch (InvalidDataException error)
+                    {
+                        if (!dialog.IsDisposed && dialog.Visible)
+                            instruction.Text = error.Message;
+                    }
+                    catch (Exception)
+                    {
+                        if (!dialog.IsDisposed && dialog.Visible)
+                            instruction.Text = "无法读取 4399 游戏页面，请检查网址或网络后重试。";
+                    }
+                    finally
+                    {
+                        if (!dialog.IsDisposed && dialog.Visible)
+                        {
+                            addressBox.Enabled = true;
+                            confirm.Enabled = true;
+                        }
+                    }
+                };
+
+                return dialog.ShowDialog(owner) == DialogResult.OK;
+            }
+        }
+
+        private enum CatalogState { Checking, Available, Unsupported, Retry }
+
+        private sealed class CatalogCard
+        {
+            public GameEntry Game;
+            public readonly Button Tile;
+            public readonly Label Status;
+            public CatalogState State;
+            public bool ThumbnailRequested;
+
+            public CatalogCard(GameEntry game, Button tile, Label status)
+            {
+                Game = game;
+                Tile = tile;
+                Status = status;
+            }
+        }
+
+        private sealed class CatalogBatch
+        {
+            public readonly GameEntry[] Games;
+            public readonly int NextPage;
+            public readonly GameEntry[] Pending;
+
+            public CatalogBatch(GameEntry[] games, int nextPage, GameEntry[] pending)
+            {
+                Games = games;
+                NextPage = nextPage;
+                Pending = pending;
+            }
+
+            public bool HasMore { get { return NextPage > 0 || Pending.Length > 0; } }
+        }
+
+        private static CatalogBatch ReadOnlineCatalog(string query, int page, GameEntry[] pending, CancellationToken cancellation)
+        {
+            bool searching = query.Length > 0;
+            var candidates = new List<GameEntry>(pending.Take(CatalogBatchSize));
+            pending = pending.Skip(CatalogBatchSize).ToArray();
+            for (int pagesRead = 0; pagesRead < 2 && page > 0 && candidates.Count < CatalogBatchSize; pagesRead++)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                string pageNumber = page.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                string address = searching
+                    ? SearchPageAddress + Uri.EscapeDataString(query) + "&p=" + pageNumber
+                    : CatalogPageAddress + pageNumber + ".htm";
+                string html = Download4399Document(address);
+                cancellation.ThrowIfCancellationRequested();
+
+                var rows = ReadCatalogCandidates(html, searching);
+                int remaining = CatalogBatchSize - candidates.Count;
+                candidates.AddRange(rows.Take(remaining));
+                pending = rows.Skip(remaining).ToArray();
+                page = Regex.IsMatch(html, @"<a\b[^>]*>\s*下一页\s*</a>", RegexOptions.IgnoreCase) ? page + 1 : 0;
+            }
+
+            var ids = new HashSet<string>();
+            return new CatalogBatch(candidates.Where(candidate => ids.Add(candidate.Id)).ToArray(), page, pending);
+        }
+
+        private static List<GameEntry> ReadCatalogCandidates(string html, bool searching)
+        {
+            if (!searching)
+            {
+                Match list = Regex.Match(html, @"<ul\b[^>]*\bclass\s*=\s*['""]tm_list['""][^>]*>(?<items>.*?)</ul\s*>",
+                    RegexOptions.IgnoreCase | RegexOptions.Singleline);
+                if (!list.Success)
+                    throw new InvalidDataException("无法读取 4399 的游戏目录。");
+                html = list.Groups["items"].Value;
+            }
+
+            var candidates = new List<GameEntry>();
+            var ids = new HashSet<string>();
+            var rows = Regex.Matches(html, @"<a\b(?<link>[^>]+)>\s*<img\b(?<image>[^>]+)>\s*(?:<b>(?<caption>[^<]+)</b>)?",
+                RegexOptions.IgnoreCase);
+            foreach (Match row in rows)
+            {
+                string linkAttributes = row.Groups["link"].Value;
+                if (searching && ReadHtmlAttribute(linkAttributes, "class") != "fl_img")
+                    continue;
+
+                string link = ReadHtmlAttribute(linkAttributes, "href");
+                Match route = Regex.Match(link, @"\A(?:(?:https?:)?//www\.4399\.com)?/flash/(?<page>" +
+                    GamePagePattern + @")(?:[?#].*)?\z");
+                if (!route.Success || !ids.Add(route.Groups["id"].Value))
+                    continue;
+
+                string imageAttributes = row.Groups["image"].Value;
+                string caption = WebUtility.HtmlDecode(row.Groups["caption"].Value);
+                if (String.IsNullOrWhiteSpace(caption))
+                    caption = ReadHtmlAttribute(imageAttributes, "alt");
+                if (String.IsNullOrWhiteSpace(caption))
+                    caption = ReadHtmlAttribute(imageAttributes, "title");
+                if (String.IsNullOrWhiteSpace(caption))
+                    caption = ReadHtmlAttribute(linkAttributes, "title");
+                caption = Regex.Replace(caption, @"\s+", " ").Trim();
+                if (caption.Length > 120)
+                    caption = String.Empty;
+
+                candidates.Add(new GameEntry(caption, route.Groups["page"].Value,
+                    thumbnail: ReadCatalogThumbnailAddress(imageAttributes)));
+            }
+            return candidates;
+        }
+
+        private static string ReadCatalogThumbnailAddress(string imageAttributes)
+        {
+            foreach (string attribute in new[] { "lz_src", "src" })
+            {
+                string image = NormalizeCoverAddress(ReadHtmlAttribute(imageAttributes, attribute));
+                if (image != null)
+                    return image;
+            }
+            return null;
+        }
+
+        private static string NormalizeCoverAddress(string address)
+        {
+            address = address.Trim();
+            if (address.StartsWith("//", StringComparison.Ordinal))
+                address = "https:" + address;
+            else if (address.StartsWith("http:", StringComparison.OrdinalIgnoreCase))
+                address = "https:" + address.Substring(5);
+
+            return Regex.IsMatch(address, @"\Ahttps://imga[0-9]+\.5054399\.com/upload_pic/[a-zA-Z0-9_./-]+\.(?:jpg|jpeg|png|gif)\z",
+                RegexOptions.IgnoreCase) ? address : null;
+        }
+
+        private static string ReadGameCover(string html)
+        {
+            foreach (Match tag in Regex.Matches(html, @"<meta\b(?<attributes>[^>]+)>", RegexOptions.IgnoreCase))
+            {
+                string attributes = tag.Groups["attributes"].Value;
+                if (!String.Equals(ReadHtmlAttribute(attributes, "property"), "og:image", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                string address = NormalizeCoverAddress(ReadHtmlAttribute(attributes, "content"));
+                if (address != null)
+                    return address;
+            }
+
+            Match titleTag = Regex.Match(html, @"<title\b[^>]*>(?<title>[^<]+)</title>", RegexOptions.IgnoreCase);
+            string title = WebUtility.HtmlDecode(titleTag.Groups["title"].Value).Split('_')[0].Trim();
+            if (title.Length == 0)
+                return null;
+
+            foreach (Match tag in Regex.Matches(html, @"<img\b(?<attributes>[^>]+)>", RegexOptions.IgnoreCase))
+            {
+                string attributes = tag.Groups["attributes"].Value;
+                if (ReadHtmlAttribute(attributes, "alt").Trim() != title && ReadHtmlAttribute(attributes, "title").Trim() != title)
+                    continue;
+
+                string address = ReadCatalogThumbnailAddress(attributes);
+                if (address != null)
+                    return address;
+            }
+            return null;
+        }
+
+        private static string ReadHtmlAttribute(string attributes, string name)
+        {
+            var match = Regex.Match(attributes, @"(?:^|\s)" + name + @"\s*=\s*(?<quote>[""'])(?<value>.*?)\k<quote>",
+                RegexOptions.IgnoreCase);
+            return WebUtility.HtmlDecode(match.Groups["value"].Value);
+        }
+
+        private static async Task LoadThumbnail(Button tile, SemaphoreSlim slots, Func<Bitmap> read)
+        {
+            await slots.WaitAsync();
+            try
+            {
+                if (tile.IsDisposed)
+                    return;
+
+                Bitmap thumbnail = await Task.Run(read);
+                if (thumbnail == null)
+                    return;
+                if (tile.IsDisposed)
+                {
+                    thumbnail.Dispose();
+                    return;
+                }
+
+                Image previous = tile.Image;
+                tile.Image = thumbnail;
+                if (previous != null)
+                    previous.Dispose();
+            }
+            finally
+            {
+                slots.Release();
+            }
+        }
+
+        private Bitmap ReadLibraryThumbnail(GameEntry game)
+        {
+            string cacheFile = Path.Combine(coverCachePath, game.Id + ".png");
+            try
+            {
+                using (var data = File.OpenRead(cacheFile))
+                {
+                    if (data.Length <= 32 * 1024)
+                    {
+                        using (var image = Image.FromStream(data, false, true))
+                        {
+                            if (image.Width <= 44 && image.Height <= 32)
+                                return new Bitmap(image);
+                        }
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // The original icon is still available if a cover cannot be loaded.
+            }
+
+            Bitmap cover = ReadCatalogThumbnail(game.Thumbnail);
+            if (cover == null)
+            {
+                try
+                {
+                    cover = ReadCatalogThumbnail(ReadGameCover(DownloadGamePage(game.Id + ".htm")));
+                }
+                catch (Exception)
+                {
+                    return null;
+                }
+            }
+            if (cover == null)
+                return null;
+
+            try
+            {
+                Directory.CreateDirectory(coverCachePath);
+                cover.Save(cacheFile, System.Drawing.Imaging.ImageFormat.Png);
+            }
+            catch (Exception)
+            {
+                // Show the cover even when it cannot be cached.
+            }
+            return cover;
+        }
+
+        private static Bitmap ReadCatalogThumbnail(string address)
+        {
+            if (address == null)
+                return null;
+
+            try
+            {
+                string charset;
+                byte[] bytes = Download4399Resource(address, 256 * 1024, out charset);
+                using (var data = new MemoryStream(bytes))
+                using (var image = Image.FromStream(data, false, true))
+                {
+                    if (image.Width > 512 || image.Height > 512)
+                        return null;
+                    double scale = Math.Min(44.0 / image.Width, 32.0 / image.Height);
+                    return new Bitmap(image, Math.Max(1, (int)(image.Width * scale)),
+                        Math.Max(1, (int)(image.Height * scale)));
+                }
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        private static GameEntry Read4399Game(string page)
+        {
+            bool supported;
+            var game = Read4399Game(page, null, null, out supported);
+            if (!supported)
+                throw new InvalidDataException("未找到小窗可识别的 4399 播放入口。");
+            return game;
+        }
+
+        private static GameEntry Read4399Game(string page, string catalogTitle, string catalogCover, out bool supported)
+        {
+            string html = DownloadGamePage(page);
+            string cover = catalogCover ?? ReadGameCover(html);
+            supported = HasSupportedGameFrame(html, page == FishingGamePage);
+            if (!supported && page.IndexOf('_') < 0)
+            {
+                string id = Path.GetFileNameWithoutExtension(page);
+                var startLinks = Regex.Matches(html,
+                    @"\bhref\s*=\s*[""'](?:(?:https?:)?//www\.4399\.com)?/flash/(?<page>" +
+                    id + GamePlaySuffixPattern + @"\.htm)(?:[?#][^""']*)?[""']", RegexOptions.IgnoreCase);
+                var playPages = startLinks.Cast<Match>()
+                    .Select(link => link.Groups["page"].Value.ToLowerInvariant())
+                    .Distinct();
+                foreach (string playPage in playPages)
+                {
+                    string playerHtml = DownloadGamePage(playPage);
+                    if (!HasSupportedGameFrame(playerHtml))
+                        continue;
+
+                    page = playPage;
+                    html = playerHtml;
+                    cover = cover ?? ReadGameCover(playerHtml);
+                    supported = true;
+                    break;
+                }
+            }
+
+            Match titleTag = Regex.Match(html, @"<title\b[^>]*>(?<title>[^<]+)</title>", RegexOptions.IgnoreCase);
+            string pageTitle = WebUtility.HtmlDecode(titleTag.Groups["title"].Value);
+            if (!supported && (pageTitle.IndexOf("4399", StringComparison.OrdinalIgnoreCase) < 0 ||
+                !Regex.IsMatch(html, @"<a\b[^>]*\bhref\s*=\s*['""][^'""<>]*/flash/", RegexOptions.IgnoreCase)))
+                throw new InvalidDataException("未能确认 4399 游戏页面。");
+
+            string title = String.IsNullOrWhiteSpace(catalogTitle)
+                ? Regex.Replace(pageTitle.Split('_')[0], @"\s+", " ").Trim() : catalogTitle;
+            if (title.Length == 0 || title.Length > 120)
+                throw new InvalidDataException("未能读取游戏名称。");
+
+            return new GameEntry(title, page, thumbnail: cover);
+        }
+
+        private static bool HasSupportedGameFrame(string html, bool allowFishingFrame = false)
+        {
+            Match frame = Regex.Match(html, @"<iframe\b[^>]*\bid\s*=\s*['""]flash22['""][^>]*>",
+                RegexOptions.IgnoreCase);
+            if (!frame.Success ||
+                !Regex.IsMatch(frame.Value, @"\bwidth\s*=\s*['""][1-9][0-9]*['""]") ||
+                !Regex.IsMatch(frame.Value, @"\bheight\s*=\s*['""][1-9][0-9]*['""]"))
+                return false;
+
+            bool hasH5Player = Regex.IsMatch(frame.Value, @"/upload_swf/[^'""<>]+/index\.html?['""]") &&
+                Regex.IsMatch(html, @"/js/servers(?:da|zhong|xiao)\.js\b");
+            bool hasFishingPlayer = allowFishingFrame &&
+                Regex.IsMatch(frame.Value, Regex.Escape(FishingFramePath) + @"['""]") &&
+                Regex.IsMatch(html, @"/js/server\.js\b");
+            if (!hasH5Player && !hasFishingPlayer)
+                return false;
+
+            var containers = Regex.Matches(html, @"<[a-zA-Z][a-zA-Z0-9-]*\b[^>]*\bid\s*=\s*['""](?<name>bigdiv|middlediv|gamebox|swfdiv|game)['""][^>]*>")
+                .Cast<Match>()
+                .Where(container => container.Index < frame.Index)
+                .Select(container => container.Groups["name"].Value);
+            return containers.SequenceEqual(new[] { "bigdiv", "middlediv", "gamebox", "swfdiv", "game" });
+        }
+
+        private static string DownloadGamePage(string page)
+        {
+            return Download4399Document(GamePageBaseAddress + page);
+        }
+
+        private static string Download4399Document(string address)
+        {
+            string charset;
+            byte[] bytes = Download4399Resource(address, MaxGamePageBytes, out charset);
+            string header = Encoding.ASCII.GetString(bytes, 0, Math.Min(bytes.Length, 8192));
+            bool utf8 = String.Equals(charset, "utf-8", StringComparison.OrdinalIgnoreCase) ||
+                Regex.IsMatch(header, @"charset\s*=\s*['""]?utf-?8\b", RegexOptions.IgnoreCase);
+            var encoding = utf8 ? Encoding.UTF8 : Encoding.GetEncoding(936);
+            using (var reader = new StreamReader(new MemoryStream(bytes), encoding, true))
+                return reader.ReadToEnd();
+        }
+
+        private static byte[] Download4399Resource(string address, int maxBytes, out string charset)
+        {
+            var request = (HttpWebRequest)WebRequest.Create(address);
+            request.AllowAutoRedirect = false;
+            request.Timeout = 8000;
+            request.ReadWriteTimeout = 8000;
+            request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+            using (var response = (HttpWebResponse)request.GetResponse())
+            {
+                if (response.StatusCode != HttpStatusCode.OK)
+                    throw new WebException("Expected a response from 4399.");
+                charset = response.CharacterSet;
+
+                using (var stream = response.GetResponseStream())
+                using (var content = new MemoryStream())
+                {
+                    var buffer = new byte[8192];
+                    int read;
+                    while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        if (content.Length + read > maxBytes)
+                            throw new InvalidDataException("这个网页超出了可导入的大小。");
+                        content.Write(buffer, 0, read);
+                    }
+
+                    return content.ToArray();
+                }
+            }
+        }
+
+        private static Bitmap CreateSproutIcon(Color background, Color accent)
+        {
+            var icon = new Bitmap(GameIconSize, GameIconSize);
+            using (var graphics = Graphics.FromImage(icon))
+            using (var circle = new SolidBrush(background))
+            using (var lightLeaf = new SolidBrush(Color.FromArgb(175, accent)))
+            using (var darkLeaf = new SolidBrush(accent))
+            using (var stem = new Pen(darkLeaf, 2.7F))
+            using (var left = new GraphicsPath())
+            using (var right = new GraphicsPath())
+            {
+                graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                graphics.ScaleTransform((float)GameIconSize / IconDrawingSize, (float)GameIconSize / IconDrawingSize);
+                graphics.FillEllipse(circle, 2, 2, 58, 58);
+                stem.StartCap = LineCap.Round;
+                graphics.DrawBezier(stem, 30, 48, 31, 37, 36, 32, 40, 27);
+                left.AddBezier(33, 39, 21, 41, 17, 33, 16, 26);
+                left.AddBezier(16, 26, 26, 25, 32, 29, 33, 39);
+                left.CloseFigure();
+                right.AddBezier(34, 35, 33, 24, 39, 19, 48, 18);
+                right.AddBezier(48, 18, 50, 28, 43, 34, 34, 35);
+                right.CloseFigure();
+                graphics.FillPath(lightLeaf, left);
+                graphics.FillPath(darkLeaf, right);
+            }
+            return icon;
+        }
+
+        private static Bitmap CreateTowerIcon(Color background, Color accent)
+        {
+            var icon = new Bitmap(GameIconSize, GameIconSize);
+            using (var graphics = Graphics.FromImage(icon))
+            using (var circle = new SolidBrush(background))
+            using (var stone = new SolidBrush(accent))
+            using (var doorway = new SolidBrush(Color.FromArgb(91, 62, 39)))
+            {
+                graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                graphics.ScaleTransform((float)GameIconSize / IconDrawingSize, (float)GameIconSize / IconDrawingSize);
+                graphics.FillEllipse(circle, 2, 2, 58, 58);
+                graphics.FillRectangle(stone, 21, 24, 20, 22);
+                graphics.FillRectangle(stone, 17, 23, 28, 6);
+                graphics.FillRectangle(stone, 17, 17, 7, 8);
+                graphics.FillRectangle(stone, 28, 17, 6, 8);
+                graphics.FillRectangle(stone, 38, 17, 7, 8);
+                graphics.FillRectangle(stone, 17, 44, 28, 5);
+                graphics.FillEllipse(doorway, 27, 35, 8, 9);
+                graphics.FillRectangle(doorway, 27, 39, 8, 10);
+            }
+            return icon;
+        }
+
+        private static Bitmap CreateCastleIcon()
+        {
+            var icon = new Bitmap(GameIconSize, GameIconSize);
+            using (var graphics = Graphics.FromImage(icon))
+            using (var circle = new SolidBrush(Color.FromArgb(232, 227, 249)))
+            using (var shield = new SolidBrush(Color.FromArgb(86, 68, 131)))
+            using (var gate = new SolidBrush(Color.FromArgb(249, 228, 171)))
+            {
+                graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                graphics.ScaleTransform((float)GameIconSize / IconDrawingSize, (float)GameIconSize / IconDrawingSize);
+                graphics.FillEllipse(circle, 2, 2, 58, 58);
+                graphics.FillPolygon(shield, new[]
+                {
+                    new Point(16, 18), new Point(31, 13), new Point(46, 18),
+                    new Point(46, 32), new Point(41, 41), new Point(31, 48),
+                    new Point(21, 41), new Point(16, 32)
+                });
+                graphics.FillRectangle(gate, 22, 25, 18, 11);
+                graphics.FillRectangle(gate, 22, 21, 4, 5);
+                graphics.FillRectangle(gate, 29, 21, 4, 5);
+                graphics.FillRectangle(gate, 36, 21, 4, 5);
+                graphics.FillEllipse(shield, 29, 30, 4, 5);
+                graphics.FillRectangle(shield, 29, 32, 4, 5);
+            }
+            return icon;
+        }
+
+        private async void OpenPage(Button button, string pageAddress)
+        {
+
+            homeStatus.Text = String.Empty;
+            selectedHomeButton = button;
+            requestedPageAddress = pageAddress;
+            if (loadedPageAddress != pageAddress)
+                ShowPageLoading(pageAddress);
+            library.Hide();
+            Text = PlayerCaption;
+            player.Show();
+            if (openingPage)
+                return;
+
+            openingPage = true;
+            try
+            {
+                if (browser == null)
+                {
+                    browser = new WebView2
+                    {
+                        Dock = DockStyle.Fill, Visible = false,
+                        DefaultBackgroundColor = player.BackColor,
+                        CreationProperties = new CoreWebView2CreationProperties { UserDataFolder = browserDataPath }
+                    };
+                    player.Controls.Add(browser);
+                    await browser.EnsureCoreWebView2Async(null);
+                    if (IsDisposed || Disposing)
+                        return;
+
+                    var core = browser.CoreWebView2;
+                    core.Settings.IsWebMessageEnabled = false;
+                    core.Settings.AreDefaultContextMenusEnabled = false;
+                    if (File.Exists(gameAdScriptPath))
+                    {
+                        await core.AddScriptToExecuteOnDocumentCreatedAsync(File.ReadAllText(gameAdScriptPath));
+                        if (IsDisposed || Disposing || browser == null || !ReferenceEquals(core, browser.CoreWebView2))
+                            return;
+                    }
+
+                    if (File.Exists(flashGameScriptPath))
+                    {
+                        await core.AddScriptToExecuteOnDocumentCreatedAsync(File.ReadAllText(flashGameScriptPath));
+                        if (IsDisposed || Disposing || browser == null || !ReferenceEquals(core, browser.CoreWebView2))
+                            return;
+
+                        core.AddWebResourceRequestedFilter(LegacyFlashCheckAddress, CoreWebView2WebResourceContext.Script);
+                        core.WebResourceRequested += delegate(object sender, CoreWebView2WebResourceRequestedEventArgs args)
+                        {
+                            if (loadedPageAddress != FishingGameAddress || args.Request.Uri != LegacyFlashCheckAddress ||
+                                !args.Request.Headers.Contains("Referer") ||
+                                args.Request.Headers.GetHeader("Referer") != FishingGameAddress)
+                                return;
+
+                            // The old plugin probe replaces this game's iframe before Ruffle can start.
+                            args.Response = core.Environment.CreateWebResourceResponse(new MemoryStream(), 200, "OK",
+                                "Content-Type: application/javascript\r\nCache-Control: no-store");
+                        };
+                    }
+
+                    core.NavigationStarting += delegate(object navigationSender, CoreWebView2NavigationStartingEventArgs args)
+                    {
+                        if (args.Uri == BlankPageAddress && loadedPageAddress == null)
+                            return;
+                        if (!IsExpectedPageAddress(loadedPageAddress, args.Uri))
+                        {
+                            args.Cancel = true;
+                            return;
+                        }
+
+                        navigationId = args.NavigationId;
+                        ShowPageLoading(loadedPageAddress);
+                    };
+                    core.NavigationCompleted += delegate(object navigationSender, CoreWebView2NavigationCompletedEventArgs args)
+                    {
+                        FinishPageNavigation(core, args);
+                    };
+                    core.NewWindowRequested += delegate(object popupSender, CoreWebView2NewWindowRequestedEventArgs args)
+                    {
+                        args.Handled = true;
+                    };
+                }
+
+                if (!player.Visible || requestedPageAddress == null)
+                    return;
+
+                if (loadedPageAddress != requestedPageAddress)
+                {
+                    navigationId = null;
+                    loadedPageAddress = requestedPageAddress;
+                    browser.CoreWebView2.Navigate(loadedPageAddress);
+                }
+                else if (browser.Visible && WindowState != FormWindowState.Minimized)
+                {
+                    browser.Focus();
+                }
+            }
+            catch (Exception error)
+            {
+                if (IsDisposed || Disposing)
+                    return;
+                RemoveBrowser();
+                loadedPageAddress = null;
+                navigationId = null;
+                if (requestedPageAddress == null || !player.Visible)
+                    return;
+
+                ShowLibrary();
+                var message = requestedPageAddress == Login4399Address ? "登录页面打开失败。" : "游戏打开失败。";
+                MessageBox.Show(this, message + Environment.NewLine + error.Message,
+                    Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                openingPage = false;
+            }
+        }
+
+        private static bool IsExpectedPageAddress(string expectedAddress, string actualAddress)
+        {
+            return (expectedAddress != null && expectedAddress == actualAddress) ||
+                (expectedAddress == Login4399Address &&
+                    (actualAddress == "https://my.4399.com/" || actualAddress == "https://my.4399.com/home/" ||
+                    actualAddress == "https://my.4399.com/home" || actualAddress == "https://www.4399.com/"));
+        }
+
+        private async Task Check4399Login()
+        {
+            if (IsDisposed || Disposing || loginOpenedManually)
+                return;
+
+            try
+            {
+                using (var probe = new WebView2
+                {
+                    Visible = false,
+                    CreationProperties = new CoreWebView2CreationProperties { UserDataFolder = browserDataPath }
+                })
+                {
+                    Controls.Add(probe);
+                    await probe.EnsureCoreWebView2Async(null);
+                    if (IsDisposed || Disposing || loginOpenedManually)
+                        return;
+
+                    var core = probe.CoreWebView2;
+                    core.Settings.IsWebMessageEnabled = false;
+                    var loaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    ulong? probeNavigation = null;
+                    core.NavigationStarting += delegate(object sender, CoreWebView2NavigationStartingEventArgs args)
+                    {
+                        if (IsExpectedPageAddress(Login4399Address, args.Uri))
+                            probeNavigation = args.NavigationId;
+                        else
+                            args.Cancel = true;
+                    };
+                    core.NewWindowRequested += delegate(object sender, CoreWebView2NewWindowRequestedEventArgs args)
+                    {
+                        args.Handled = true;
+                    };
+                    core.NavigationCompleted += delegate(object sender, CoreWebView2NavigationCompletedEventArgs args)
+                    {
+                        if (probeNavigation == args.NavigationId)
+                            loaded.TrySetResult(args.IsSuccess && IsExpectedPageAddress(Login4399Address, core.Source));
+                    };
+
+                    core.Navigate(Login4399Address);
+                    if (await Task.WhenAny(loaded.Task, Task.Delay(8000)) != loaded.Task || !await loaded.Task)
+                        return;
+
+                    const string readStatus = @"(function () {
+                        var login = window.UniLogin;
+                        if (!login || typeof login.getUid !== 'function') return null;
+                        var uid = Number(login.getUid());
+                        return isNaN(uid) ? null : uid > 0;
+                    }());";
+
+                    string result = null;
+                    for (int attempt = 0; attempt < 4; attempt++)
+                    {
+                        if (IsDisposed || Disposing || loginOpenedManually ||
+                            !IsExpectedPageAddress(Login4399Address, core.Source))
+                            return;
+
+                        result = await core.ExecuteScriptAsync(readStatus);
+                        if (result == "true" || attempt == 3)
+                            break;
+                        await Task.Delay(300);
+                    }
+                    if (IsDisposed || Disposing || loginOpenedManually)
+                        return;
+
+                    if (result == "true")
+                        loginButton.Text = "已登录";
+                    else if (result == "false" && String.IsNullOrEmpty(homeStatus.Text))
+                        homeStatus.Text = LoginRequiredText;
+                }
+            }
+            catch (Exception)
+            {
+                // A failed check leaves the manual sign-in available.
+            }
+        }
+
+        private async void FinishPageNavigation(CoreWebView2 source, CoreWebView2NavigationCompletedEventArgs args)
+        {
+            if (IsDisposed || Disposing || browser == null || navigationId != args.NavigationId ||
+                !ReferenceEquals(source, browser.CoreWebView2))
+                return;
+
+            var activeBrowser = browser;
+            var core = activeBrowser.CoreWebView2;
+            var address = loadedPageAddress;
+            var ready = args.IsSuccess && IsExpectedPageAddress(address, core.Source);
+            var signingIn = address == Login4399Address;
+            var signedIn = false;
+            var returnHome = false;
+            if (ready)
+            {
+                try
+                {
+                    string script = File.ReadAllText(signingIn ? loginViewScriptPath : gameViewScriptPath);
+                    string result = await core.ExecuteScriptAsync(script);
+                    signedIn = signingIn && result == "\"signed-in\"";
+                    returnHome = signingIn && (signedIn || result == "\"return-home\"");
+                    ready = signingIn ? result == "\"ready\"" || returnHome : result == "true";
+                }
+                catch (Exception)
+                {
+                    ready = false;
+                }
+            }
+
+            if (IsDisposed || Disposing || browser != activeBrowser || navigationId != args.NavigationId)
+                return;
+
+            if (!ready)
+            {
+                loadedPageAddress = null;
+                navigationId = null;
+                ShowPageStatus(signingIn ? "4399 登录页面加载失败。请返回首页后重试。" :
+                    "游戏区加载失败。请返回列表后重试。");
+                return;
+            }
+
+            if (signingIn)
+                loginButton.Text = signedIn ? "已登录" : "登录4399";
+
+            if (returnHome)
+            {
+                loadedPageAddress = null;
+                navigationId = null;
+                var gameTiles = tiles.Controls.OfType<Button>();
+                selectedHomeButton = gameTiles.FirstOrDefault(tile => ((GameEntry)tile.Tag).Id == "219311")
+                    ?? gameTiles.FirstOrDefault();
+                ShowLibrary();
+                return;
+            }
+
+            pageStatus.Hide();
+            activeBrowser.Show();
+            if (player.Visible && WindowState != FormWindowState.Minimized)
+                activeBrowser.Focus();
+        }
+
+        private void ClearGameBackground()
+        {
+            requestedPageAddress = null;
+            loadedPageAddress = null;
+            navigationId = null;
+            pageStatus.Hide();
+
+            try
+            {
+                var core = browser == null ? null : browser.CoreWebView2;
+                if (core != null)
+                {
+                    core.Stop();
+                    core.Navigate(BlankPageAddress);
+                }
+            }
+            catch (Exception)
+            {
+                RemoveBrowser();
+            }
+
+            homeStatus.Text = "后台已清除";
+        }
+
+        private void RemoveBrowser()
+        {
+            if (browser == null)
+                return;
+
+            var oldBrowser = browser;
+            browser = null;
+            player.Controls.Remove(oldBrowser);
+            oldBrowser.Dispose();
+        }
+
+        private void ShowPageLoading(string address)
+        {
+            ShowPageStatus(address == Login4399Address ? "正在打开 4399 登录页面…" :
+                "正在加载《" + selectedHomeButton.AccessibleName + "》…");
+        }
+
+        private void ShowPageStatus(string message)
+        {
+            if (browser != null)
+                browser.Hide();
+            pageStatus.Text = message;
+            pageStatus.Show();
+        }
+
+        private void ShowLibrary()
+        {
+            player.Hide();
+            Text = WindowCaption;
+            library.Show();
+            (selectedHomeButton ?? importButton).Focus();
+        }
+
+        private void AddOpacityMenu()
+        {
+            var systemMenu = GetSystemMenu(Handle, false);
+            if (systemMenu == IntPtr.Zero)
+                return;
+
+            var submenu = CreatePopupMenu();
+            if (submenu == IntPtr.Zero)
+                return;
+
+            try
+            {
+                for (int index = 0; index < OpacityPercentages.Length; index++)
+                {
+                    int command = FirstOpacityCommand + index * SystemCommandStep;
+                    if (!AppendMenuW(submenu, MenuString, new IntPtr(command), OpacityPercentages[index] + "%"))
+                        return;
+                }
+
+                if (!AppendMenuW(systemMenu, MenuPopup, submenu, "不透明度"))
+                    return;
+
+                opacityMenu = submenu;
+                int selected = Array.IndexOf(OpacityPercentages, (int)Math.Round(Opacity * 100));
+                if (selected >= 0)
+                    MarkOpacitySelection(selected);
+            }
+            finally
+            {
+                // 附加成功后，子菜单的生命周期由系统菜单管理。
+                if (opacityMenu != submenu)
+                    DestroyMenu(submenu);
+            }
+        }
+
+        private bool TrySetOpacity(IntPtr parameter)
+        {
+            int command = (int)(parameter.ToInt64() & SystemCommandMask);
+            int offset = command - FirstOpacityCommand;
+            if (opacityMenu == IntPtr.Zero || offset < 0 || offset >= OpacityPercentages.Length * SystemCommandStep)
+                return false;
+
+            int selected = offset / SystemCommandStep;
+            Opacity = OpacityPercentages[selected] / 100.0;
+            MarkOpacitySelection(selected);
+            return true;
+        }
+
+        private void MarkOpacitySelection(int selected)
+        {
+            if (opacityMenu != IntPtr.Zero)
+                CheckMenuRadioItem(opacityMenu, 0, (uint)(OpacityPercentages.Length - 1), (uint)selected, MenuByPosition);
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            shortcuts = new WindowShortcuts(Handle);
+            AddOpacityMenu();
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            opacityMenu = IntPtr.Zero;
+            if (shortcuts != null)
+            {
+                shortcuts.Dispose();
+                shortcuts = null;
+            }
+            base.OnHandleDestroyed(e);
+        }
+
+        protected override async void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            if (shortcuts != null && !shortcuts.IsRegistered)
+                MessageBox.Show(this, "快捷键注册失败。你仍可用标题栏和任务栏折叠、展开窗口。",
+                    Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            await Check4399Login();
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (WindowState != FormWindowState.Minimized)
+                expandedState = WindowState;
+        }
+
+        protected override void OnDeactivate(EventArgs e)
+        {
+            if (shortcuts != null)
+                shortcuts.CancelCollapse();
+            base.OnDeactivate(e);
+        }
+
+        private bool IsBackCaption(int screenX)
+        {
+            if (player == null || !player.Visible)
+                return false;
+
+            int left = PointToScreen(Point.Empty).X;
+            int width = BackCaptionWidth * DeviceDpi / 96;
+            return screenX >= left && screenX < left + width;
+        }
+
+        protected override void WndProc(ref Message message)
+        {
+            // Use the native title-bar hit test so the rest of the frame keeps its standard behavior.
+            if (message.Msg == CaptionLeftButtonDown && message.WParam.ToInt64() == CaptionHit &&
+                IsBackCaption(unchecked((short)message.LParam.ToInt64())))
+            {
+                ShowLibrary();
+                message.Result = IntPtr.Zero;
+                return;
+            }
+
+            if (message.Msg == SetCursorMessage && message.WParam == message.HWnd &&
+                (message.LParam.ToInt64() & 0xFFFF) == CaptionHit && IsBackCaption(Cursor.Position.X))
+            {
+                Cursor.Current = Cursors.Hand;
+                message.Result = new IntPtr(1);
+                return;
+            }
+
+            if (message.Msg == SystemCommandMessage && TrySetOpacity(message.WParam))
+            {
+                message.Result = IntPtr.Zero;
+                return;
+            }
+
+            var command = WindowShortcut.None;
+            if (message.Msg == WindowShortcuts.InputMessage && shortcuts != null)
+            {
+                command = shortcuts.Read(message.LParam,
+                    WindowState == FormWindowState.Minimized, GetForegroundWindow() == Handle);
+            }
+
+            base.WndProc(ref message);
+
+            if (command == WindowShortcut.Collapse && GetForegroundWindow() == Handle)
+                WindowState = FormWindowState.Minimized;
+            if (command == WindowShortcut.Expand && WindowState == FormWindowState.Minimized)
+            {
+                var previousState = expandedState;
+                ShowWindow(Handle, RestoreWindow);
+                WindowState = previousState;
+                Activate();
+            }
+        }
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetSystemMenu(IntPtr window, bool revert);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr CreatePopupMenu();
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern bool AppendMenuW(IntPtr menu, uint flags, IntPtr item, string label);
+
+        [DllImport("user32.dll")]
+        private static extern bool CheckMenuRadioItem(IntPtr menu, uint first, uint last, uint selected, uint flags);
+
+        [DllImport("user32.dll")]
+        private static extern bool DestroyMenu(IntPtr menu);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr window, int command);
+    }
+}
