@@ -1,25 +1,48 @@
-(function () {
+(function (flashAsset, flashFrameAddress) {
     "use strict";
 
     var playerUrl = new URL(window.location.href);
-    var gameBox = document.querySelector("#bigdiv #middlediv #gamebox");
-    var gameFrame = gameBox && gameBox.querySelector("#swfdiv #game iframe#flash22");
     if (playerUrl.origin !== "https://www.4399.com" ||
-        !/^\/flash\/[1-9][0-9]{0,9}(?:_[1-4])?\.htm$/.test(playerUrl.pathname) ||
-        !gameFrame || !gameFrame.getAttribute("src")) {
+        !/^\/flash\/[1-9][0-9]{0,9}(?:_[1-4])?\.htm$/.test(playerUrl.pathname)) {
         return false;
     }
 
-    var gameUrl = new URL(gameFrame.src);
-    var width = Number(gameFrame.getAttribute("width"));
-    var height = Number(gameFrame.getAttribute("height"));
+    var gameBox = document.querySelector("#bigdiv #middlediv #gamebox");
+    var game = gameBox && gameBox.querySelector("#swfdiv #game");
+    if (!game) {
+        return false;
+    }
+
+    var directFlash = flashAsset && flashFrameAddress !== flashAsset;
+    var surface = directFlash ? game.querySelector("object#flashgame") : game.querySelector("iframe#flash22");
+    if (!surface) {
+        return false;
+    }
+
+    var source = directFlash ? surface.querySelector("embed#flashgame1") : surface;
+    var sourceUrl = source && source.getAttribute("src");
+    if (!sourceUrl) {
+        return false;
+    }
+
+    var gameUrl = new URL(sourceUrl, playerUrl);
+    var width = Number(surface.getAttribute("width"));
+    var height = Number(surface.getAttribute("height"));
     var isH5Frame = /^https:\/\/(?:sda|szhong|sxiao)\.4399\.com$/.test(gameUrl.origin) &&
-        /^\/4399swf\/upload_swf\/.+\/index\.html?$/.test(gameUrl.pathname);
-    var isFishingFrame = playerUrl.href === "https://www.4399.com/flash/62436.htm" &&
-        gameUrl.href === "https://s1.4399.com/4399swf/upload_swf/ftp10/fanyiss/20130503/2/jifen2.htm";
-    if ((!isH5Frame && !isFishingFrame) ||
+        /^\/4399swf\/upload_swf\/.+\/MINI_GAME_H5_ENTRY_PATTERN$/i.test(gameUrl.pathname) &&
+        (Number(window.isHTML5) === 1 || /\/index\.html?$/i.test(gameUrl.pathname));
+    if ((flashAsset ? gameUrl.href !== flashAsset : !isH5Frame) ||
         !Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
         return false;
+    }
+
+    if (directFlash) {
+        var frame = document.createElement("iframe");
+        frame.id = "flash22";
+        frame.title = "Flash";
+        frame.referrerPolicy = "origin";
+        frame.src = flashFrameAddress;
+        surface.replaceWith(frame);
     }
 
     gameBox.style.setProperty("--mini-game-width", width + "px");
@@ -60,4 +83,4 @@
 
     return window.getComputedStyle(gameBox).position === "fixed" &&
         window.getComputedStyle(matte).position === "fixed";
-}());
+})

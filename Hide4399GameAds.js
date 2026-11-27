@@ -4,7 +4,7 @@
     var gameUrl = window.location;
     if (window === window.top ||
         !/^https:\/\/(?:sda|szhong|sxiao)\.4399\.com$/.test(gameUrl.origin) ||
-        !/^\/4399swf\/upload_swf\/.+\/index\.html?$/.test(gameUrl.pathname)) {
+        !/^\/4399swf\/upload_swf\/.+\/MINI_GAME_H5_ENTRY_PATTERN$/i.test(gameUrl.pathname)) {
         return;
     }
 

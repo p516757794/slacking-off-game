@@ -20,8 +20,10 @@ namespace MiniGameWindow
     {
         private const string GamePageBaseAddress = "https://www.4399.com/flash/";
         private const string FishingGamePage = "62436.htm";
-        private const string FishingGameAddress = GamePageBaseAddress + FishingGamePage;
-        private const string FishingFramePath = "/upload_swf/ftp10/fanyiss/20130503/2/jifen2.htm";
+        private const string GameSiteOrigin = "https://www.4399.com/";
+        private const string FishingFrameAddress = "https://s1.4399.com/4399swf/upload_swf/ftp10/fanyiss/20130503/2/jifen2.htm";
+        private const string H5EntryPattern = @"(?:index(?:_https)?|game)\.html?";
+        private const string FlashFrameSuffix = ".mini-game-window.html";
         private const string LegacyFlashCheckAddress = "https://www.4399.com/jss/flashopen1.js";
         private const string GamePlaySuffixPattern = @"_[1-4]";
         private const string GamePagePattern = @"(?<id>[1-9][0-9]{0,9})(?:" + GamePlaySuffixPattern + @")?\.htm";
@@ -76,6 +78,7 @@ namespace MiniGameWindow
         private Button selectedHomeButton;
         private string requestedPageAddress;
         private string loadedPageAddress;
+        private string loadedFlashAsset;
         private ulong? navigationId;
         private WebView2 browser;
         private bool loginOpenedManually;
@@ -362,9 +365,10 @@ namespace MiniGameWindow
             public readonly string Keywords;
             public readonly string Thumbnail;
             public readonly bool IsPinned;
+            public readonly string FlashAsset;
 
             public GameEntry(string caption, string page, Func<Bitmap> iconFactory = null,
-                string keywords = "", string thumbnail = null, bool isPinned = false)
+                string keywords = "", string thumbnail = null, bool isPinned = false, string flashAsset = null)
             {
                 Caption = caption;
                 Page = page;
@@ -372,6 +376,7 @@ namespace MiniGameWindow
                 Keywords = keywords;
                 Thumbnail = thumbnail;
                 IsPinned = isPinned;
+                FlashAsset = page == FishingGamePage ? FishingFrameAddress : flashAsset;
             }
 
             public string Title { get { return Caption.Replace("\n", String.Empty); } }
@@ -388,17 +393,18 @@ namespace MiniGameWindow
                 foreach (string row in File.ReadAllLines(gameListPath, new UTF8Encoding(false, true)))
                 {
                     string[] fields = row.Split('\t');
-                    if ((fields.Length != 2 && fields.Length != 4) ||
+                    if ((fields.Length != 2 && fields.Length != 4 && fields.Length != 5) ||
                         !Regex.IsMatch(fields[0], @"\A" + GamePagePattern + @"\z") ||
                         String.IsNullOrWhiteSpace(fields[1]) || fields[1].Length > 120)
                         throw new InvalidDataException();
 
                     var known = importCatalog.FirstOrDefault(entry => entry.Page == fields[0] && entry.Title == fields[1]);
-                    string cover = fields.Length == 4 ? NormalizeCoverAddress(fields[2]) : null;
-                    bool isPinned = fields.Length == 4 && fields[3] == "1";
+                    string cover = fields.Length >= 4 ? NormalizeCoverAddress(fields[2]) : null;
+                    bool isPinned = fields.Length >= 4 && fields[3] == "1";
+                    string flashAsset = fields.Length == 5 ? NormalizeFlashAsset(fields[4]) : null;
                     var game = new GameEntry(known == null ? fields[1] : known.Caption, fields[0],
                         known == null ? null : known.IconFactory, known == null ? "" : known.Keywords,
-                        cover ?? (known == null ? null : known.Thumbnail), isPinned);
+                        cover ?? (known == null ? null : known.Thumbnail), isPinned, flashAsset);
                     if (!ids.Add(game.Id))
                         throw new InvalidDataException();
                     entries.Add(game);
@@ -429,8 +435,10 @@ namespace MiniGameWindow
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(gameListPath));
                 File.WriteAllLines(temporaryPath, updatedGames.Select(game =>
-                    String.Join("\t", game.Page, game.Title, game.Thumbnail ?? "", game.IsPinned ? "1" : "0")),
-                    new UTF8Encoding(false, true));
+                {
+                    string row = String.Join("\t", game.Page, game.Title, game.Thumbnail ?? "", game.IsPinned ? "1" : "0");
+                    return game.FlashAsset == null || game.Page == FishingGamePage ? row : row + "\t" + game.FlashAsset;
+                }), new UTF8Encoding(false, true));
                 if (File.Exists(gameListPath))
                     File.Replace(temporaryPath, gameListPath, null);
                 else
@@ -454,7 +462,7 @@ namespace MiniGameWindow
 
             var game = (GameEntry)tile.Tag;
             var updated = new GameEntry(game.Caption, game.Page, game.IconFactory,
-                game.Keywords, game.Thumbnail, !game.IsPinned);
+                game.Keywords, game.Thumbnail, !game.IsPinned, game.FlashAsset);
             var updatedGames = games.Select(entry => entry == game ? updated : entry).ToList();
             if (!SaveGameList(updatedGames, this))
                 return;
@@ -594,7 +602,7 @@ namespace MiniGameWindow
                     string stateText;
                     switch (state)
                     {
-                        case CatalogState.Available: stateText = "可添加"; break;
+                        case CatalogState.Available: stateText = card.Game.FlashAsset == null ? "可添加" : "Flash 可尝试"; break;
                         case CatalogState.Unsupported: stateText = "暂未适配"; break;
                         case CatalogState.Retry: stateText = "检查失败，可重试"; break;
                         default: stateText = "检查中…"; break;
@@ -1176,7 +1184,8 @@ namespace MiniGameWindow
         {
             string html = DownloadGamePage(page);
             string cover = catalogCover ?? ReadGameCover(html);
-            supported = HasSupportedGameFrame(html, page == FishingGamePage);
+            string flashAsset;
+            supported = TryReadGamePlayer(html, out flashAsset);
             if (!supported && page.IndexOf('_') < 0)
             {
                 string id = Path.GetFileNameWithoutExtension(page);
@@ -1189,7 +1198,7 @@ namespace MiniGameWindow
                 foreach (string playPage in playPages)
                 {
                     string playerHtml = DownloadGamePage(playPage);
-                    if (!HasSupportedGameFrame(playerHtml))
+                    if (!TryReadGamePlayer(playerHtml, out flashAsset))
                         continue;
 
                     page = playPage;
@@ -1211,31 +1220,87 @@ namespace MiniGameWindow
             if (title.Length == 0 || title.Length > 120)
                 throw new InvalidDataException("未能读取游戏名称。");
 
-            return new GameEntry(title, page, thumbnail: cover);
+            return new GameEntry(title, page, thumbnail: cover, flashAsset: flashAsset);
         }
 
-        private static bool HasSupportedGameFrame(string html, bool allowFishingFrame = false)
+        private static bool TryReadGamePlayer(string html, out string flashAsset)
         {
+            flashAsset = null;
             Match frame = Regex.Match(html, @"<iframe\b[^>]*\bid\s*=\s*['""]flash22['""][^>]*>",
                 RegexOptions.IgnoreCase);
-            if (!frame.Success ||
-                !Regex.IsMatch(frame.Value, @"\bwidth\s*=\s*['""][1-9][0-9]*['""]") ||
-                !Regex.IsMatch(frame.Value, @"\bheight\s*=\s*['""][1-9][0-9]*['""]"))
+            Match server = Regex.Match(html, @"/js/server(?<host>s(?:da|zhong|xiao))?\.js\b");
+            bool hasFrame = IsSizedGamePlayer(html, frame);
+            bool isH5 = Regex.IsMatch(html, @"\bisHTML5\s*=\s*1\b");
+            bool isFlash = Regex.IsMatch(html, @"\bisHTML5\s*=\s*0\b");
+            if (hasFrame && server.Groups["host"].Success &&
+                Regex.IsMatch(frame.Value, @"/upload_swf/[^'""<>]+/" + H5EntryPattern + @"['""]", RegexOptions.IgnoreCase) &&
+                (isH5 || Regex.IsMatch(frame.Value, @"/index\.html?['""]", RegexOptions.IgnoreCase)))
+                return true;
+
+            if (!server.Success || isH5 || !Regex.IsMatch(html, @"/jss/flashopen1\.js\b"))
                 return false;
 
-            bool hasH5Player = Regex.IsMatch(frame.Value, @"/upload_swf/[^'""<>]+/index\.html?['""]") &&
-                Regex.IsMatch(html, @"/js/servers(?:da|zhong|xiao)\.js\b");
-            bool hasFishingPlayer = allowFishingFrame &&
-                Regex.IsMatch(frame.Value, Regex.Escape(FishingFramePath) + @"['""]") &&
-                Regex.IsMatch(html, @"/js/server\.js\b");
-            if (!hasH5Player && !hasFishingPlayer)
+            Match path = Regex.Match(html, @"\b_strGamePath\s*=\s*['""](?<asset>/upload_swf/[^'""\s<>]+)['""]");
+            if (!path.Success)
+                return false;
+
+            string assetPath = path.Groups["asset"].Value;
+            string host = server.Groups["host"].Success ? server.Groups["host"].Value : "s1";
+            string address = NormalizeFlashAsset("https://" + host + ".4399.com/4399swf" + assetPath);
+            if (address == null)
+                return false;
+
+            if (address.EndsWith(".swf", StringComparison.OrdinalIgnoreCase))
+            {
+                Match movie = Regex.Match(html, @"<object\b[^>]*\bid\s*=\s*['""]flashgame['""][^>]*>",
+                    RegexOptions.IgnoreCase);
+                if (!IsSizedGamePlayer(html, movie) ||
+                    !Regex.IsMatch(html, @"<embed\b[^>]*\bid\s*=\s*['""]flashgame1['""]", RegexOptions.IgnoreCase))
+                    return false;
+            }
+            else if (!isFlash || !hasFrame || !Regex.IsMatch(frame.Value, Regex.Escape(assetPath) + @"['""]"))
+            {
+                return false;
+            }
+
+            flashAsset = address;
+            return true;
+        }
+
+        private static bool IsSizedGamePlayer(string html, Match player)
+        {
+            if (!player.Success ||
+                !Regex.IsMatch(player.Value, @"\bwidth\s*=\s*['""][1-9][0-9]*['""]", RegexOptions.IgnoreCase) ||
+                !Regex.IsMatch(player.Value, @"\bheight\s*=\s*['""][1-9][0-9]*['""]", RegexOptions.IgnoreCase))
                 return false;
 
             var containers = Regex.Matches(html, @"<[a-zA-Z][a-zA-Z0-9-]*\b[^>]*\bid\s*=\s*['""](?<name>bigdiv|middlediv|gamebox|swfdiv|game)['""][^>]*>")
                 .Cast<Match>()
-                .Where(container => container.Index < frame.Index)
+                .Where(container => container.Index < player.Index)
                 .Select(container => container.Groups["name"].Value);
             return containers.SequenceEqual(new[] { "bigdiv", "middlediv", "gamebox", "swfdiv", "game" });
+        }
+
+        private static string NormalizeFlashAsset(string address)
+        {
+            Uri uri;
+            if (!Uri.TryCreate(address, UriKind.Absolute, out uri) || uri.AbsoluteUri != address ||
+                !Regex.IsMatch(address, @"\Ahttps://(?:s1|sda|szhong|sxiao)\.4399\.com/4399swf/upload_swf/(?:[a-z0-9._~-]+/)+[a-z0-9._~-]+\.(?:swf|html?)\z",
+                    RegexOptions.IgnoreCase))
+                return null;
+
+            return address;
+        }
+
+        private static string FlashFrameAddress(string asset)
+        {
+            return asset.EndsWith(".swf", StringComparison.OrdinalIgnoreCase) ? asset + FlashFrameSuffix : asset;
+        }
+
+        private static string GameScriptCall(string script, string flashAsset)
+        {
+            return script + (flashAsset == null ? "(null, null);" :
+                "(\"" + flashAsset + "\", \"" + FlashFrameAddress(flashAsset) + "\");");
         }
 
         private static string DownloadGamePage(string page)
@@ -1398,30 +1463,14 @@ namespace MiniGameWindow
                     core.Settings.AreDefaultContextMenusEnabled = false;
                     if (File.Exists(gameAdScriptPath))
                     {
-                        await core.AddScriptToExecuteOnDocumentCreatedAsync(File.ReadAllText(gameAdScriptPath));
+                        var adScript = File.ReadAllText(gameAdScriptPath).Replace("MINI_GAME_H5_ENTRY_PATTERN", H5EntryPattern);
+                        await core.AddScriptToExecuteOnDocumentCreatedAsync(adScript);
                         if (IsDisposed || Disposing || browser == null || !ReferenceEquals(core, browser.CoreWebView2))
                             return;
                     }
 
                     if (File.Exists(flashGameScriptPath))
-                    {
-                        await core.AddScriptToExecuteOnDocumentCreatedAsync(File.ReadAllText(flashGameScriptPath));
-                        if (IsDisposed || Disposing || browser == null || !ReferenceEquals(core, browser.CoreWebView2))
-                            return;
-
-                        core.AddWebResourceRequestedFilter(LegacyFlashCheckAddress, CoreWebView2WebResourceContext.Script);
-                        core.WebResourceRequested += delegate(object sender, CoreWebView2WebResourceRequestedEventArgs args)
-                        {
-                            if (loadedPageAddress != FishingGameAddress || args.Request.Uri != LegacyFlashCheckAddress ||
-                                !args.Request.Headers.Contains("Referer") ||
-                                args.Request.Headers.GetHeader("Referer") != FishingGameAddress)
-                                return;
-
-                            // The old plugin probe replaces this game's iframe before Ruffle can start.
-                            args.Response = core.Environment.CreateWebResourceResponse(new MemoryStream(), 200, "OK",
-                                "Content-Type: application/javascript\r\nCache-Control: no-store");
-                        };
-                    }
+                        RegisterFlashPlayer(core, File.ReadAllText(flashGameScriptPath));
 
                     core.NavigationStarting += delegate(object navigationSender, CoreWebView2NavigationStartingEventArgs args)
                     {
@@ -1453,6 +1502,8 @@ namespace MiniGameWindow
                 {
                     navigationId = null;
                     loadedPageAddress = requestedPageAddress;
+                    var game = selectedHomeButton.Tag as GameEntry;
+                    loadedFlashAsset = game != null && game.Address == loadedPageAddress ? game.FlashAsset : null;
                     browser.CoreWebView2.Navigate(loadedPageAddress);
                 }
                 else if (browser.Visible && WindowState != FormWindowState.Minimized)
@@ -1466,6 +1517,7 @@ namespace MiniGameWindow
                     return;
                 RemoveBrowser();
                 loadedPageAddress = null;
+                loadedFlashAsset = null;
                 navigationId = null;
                 if (requestedPageAddress == null || !player.Visible)
                     return;
@@ -1479,6 +1531,78 @@ namespace MiniGameWindow
             {
                 openingPage = false;
             }
+        }
+
+        private void RegisterFlashPlayer(CoreWebView2 core, string script)
+        {
+            core.AddWebResourceRequestedFilter(LegacyFlashCheckAddress, CoreWebView2WebResourceContext.Script,
+                CoreWebView2WebResourceRequestSourceKinds.Document);
+            core.AddWebResourceRequestedFilter("https://*.4399.com/4399swf/upload_swf/*" + FlashFrameSuffix,
+                CoreWebView2WebResourceContext.Document, CoreWebView2WebResourceRequestSourceKinds.Document);
+            core.WebResourceRequested += delegate(object sender, CoreWebView2WebResourceRequestedEventArgs args)
+            {
+                string asset = loadedFlashAsset;
+                if (asset == null || args.Request.Method != "GET" || !args.Request.Headers.Contains("Referer"))
+                    return;
+
+                string referer = args.Request.Headers.GetHeader("Referer");
+                if (args.Request.Uri == LegacyFlashCheckAddress && referer == loadedPageAddress)
+                {
+                    // The obsolete plugin probe replaces the player even when Ruffle is available.
+                    args.Response = core.Environment.CreateWebResourceResponse(new MemoryStream(), 200, "OK",
+                        "Content-Type: application/javascript\r\nCache-Control: no-store");
+                    return;
+                }
+
+                string frameAddress = FlashFrameAddress(asset);
+                if (frameAddress == asset || args.Request.Uri != frameAddress ||
+                    (referer != GameSiteOrigin && referer != loadedPageAddress))
+                    return;
+
+                // Ruffle fetches a direct SWF from its original asset origin.
+                var content = new MemoryStream(Encoding.UTF8.GetBytes(
+                    "<!doctype html><meta charset=utf-8><body style=\"background:#181513;color:white\">" +
+                    "正在加载 Flash 播放器…</body>"));
+                args.Response = core.Environment.CreateWebResourceResponse(content, 200, "OK",
+                    "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store");
+            };
+
+            core.FrameCreated += delegate(object sender, CoreWebView2FrameCreatedEventArgs args)
+            {
+                string asset = loadedFlashAsset;
+                if (asset == null)
+                    return;
+
+                var frame = args.Frame;
+                string pageAddress = loadedPageAddress;
+                string frameAddress = FlashFrameAddress(asset);
+                bool isGameFrame = false;
+                frame.NavigationStarting += delegate(object frameSender, CoreWebView2NavigationStartingEventArgs navigation)
+                {
+                    if (isGameFrame && navigation.Uri != frameAddress)
+                    {
+                        navigation.Cancel = true;
+                        return;
+                    }
+
+                    isGameFrame = navigation.Uri == frameAddress;
+                };
+                frame.DOMContentLoaded += async delegate
+                {
+                    if (!isGameFrame || loadedPageAddress != pageAddress || loadedFlashAsset != asset ||
+                        browser == null || !ReferenceEquals(core, browser.CoreWebView2))
+                        return;
+
+                    try
+                    {
+                        await frame.ExecuteScriptAsync(GameScriptCall(script, asset));
+                    }
+                    catch (Exception)
+                    {
+                        // The frame can be destroyed when another game is opened.
+                    }
+                };
+            };
         }
 
         private static bool IsExpectedPageAddress(string expectedAddress, string actualAddress)
@@ -1584,6 +1708,8 @@ namespace MiniGameWindow
                 try
                 {
                     string script = File.ReadAllText(signingIn ? loginViewScriptPath : gameViewScriptPath);
+                    if (!signingIn)
+                        script = GameScriptCall(script.Replace("MINI_GAME_H5_ENTRY_PATTERN", H5EntryPattern), loadedFlashAsset);
                     string result = await core.ExecuteScriptAsync(script);
                     signedIn = signingIn && result == "\"signed-in\"";
                     returnHome = signingIn && (signedIn || result == "\"return-home\"");
@@ -1601,6 +1727,7 @@ namespace MiniGameWindow
             if (!ready)
             {
                 loadedPageAddress = null;
+                loadedFlashAsset = null;
                 navigationId = null;
                 ShowPageStatus(signingIn ? "4399 登录页面加载失败。请返回首页后重试。" :
                     "游戏区加载失败。请返回列表后重试。");
@@ -1631,6 +1758,7 @@ namespace MiniGameWindow
         {
             requestedPageAddress = null;
             loadedPageAddress = null;
+            loadedFlashAsset = null;
             navigationId = null;
             pageStatus.Hide();
 
