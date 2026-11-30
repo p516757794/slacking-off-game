@@ -1,0 +1,7 @@
+/dist/
+*.user
+*.suo
+/GameList.tsv
+/Covers/
+/WebView2/
+/DouyinWebView2/

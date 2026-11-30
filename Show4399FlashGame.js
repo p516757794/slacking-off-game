@@ -27,9 +27,19 @@
         if (movieUrl.origin !== location.origin || !/^\/4399swf\/upload_swf\/.+\.swf$/i.test(movieUrl.pathname)) {
             return null;
         }
+        var movieBase = new URL(".", movieUrl);
+        // The standalone player normally swaps this preloader for the movie named by gameswf.
+        if (embed.id === "swf1_em" && /\/game1\.htm$/i.test(location.pathname) &&
+            /\/gameloader[0-9]*\.swf$/i.test(movieUrl.pathname) && movieBase.href === new URL(".", location.href).href) {
+            var gameName = movieUrl.searchParams.get("gameswf");
+            if (movieUrl.searchParams.get("isMulti") !== "1" || !gameName || !/^[a-z0-9_-]+\.swf$/i.test(gameName)) {
+                return null;
+            }
+            return { url: new URL(gameName, movieBase).href, base: movieBase.href, allowScriptAccess: false };
+        }
         return {
             url: movieUrl.href,
-            base: new URL(".", movieUrl).href,
+            base: movieBase.href,
             parameters: embed.getAttribute("flashvars") || undefined,
             allowScriptAccess: (embed.getAttribute("allowscriptaccess") || "").toLowerCase() === "always"
         };

@@ -23,8 +23,10 @@ namespace MiniGameWindow
         private const string GameSiteOrigin = "https://www.4399.com/";
         private const string FishingFrameAddress = "https://s1.4399.com/4399swf/upload_swf/ftp10/fanyiss/20130503/2/jifen2.htm";
         private const string H5EntryPattern = @"(?:index(?:_https)?|game)\.html?";
+        private const string H5ServerPattern = @"(?:s1|sda|szhong|sxiao)\.4399\.com";
         private const string FlashFrameSuffix = ".mini-game-window.html";
         private const string LegacyFlashCheckAddress = "https://www.4399.com/jss/flashopen1.js";
+        private const string StandaloneFlashCheckAddress = "https://www.4399.com/jss/flashopen_cpp.js";
         private const string GamePlaySuffixPattern = @"_[1-4]";
         private const string GamePagePattern = @"(?<id>[1-9][0-9]{0,9})(?:" + GamePlaySuffixPattern + @")?\.htm";
         private const int MaxGamePageBytes = 1024 * 1024;
@@ -37,21 +39,59 @@ namespace MiniGameWindow
         private const string LoginRequiredText = "请登录4399";
         private const string BlankPageAddress = "about:blank";
         private const string WindowCaption = "游戏小窗";
-        private const string PlayerCaption = "← 返回  |  " + WindowCaption;
+        private const string DouyinCaption = "抖音小窗";
+        private const string BackCaption = "← 返回  |  ";
+        private const string SwitchCaption = "切换窗口  |  ";
         private const int GameIconSize = 32;
         private const int IconDrawingSize = 62;
-        private const int BackCaptionWidth = 66;
         private const int CaptionHit = 2;
-        private const int SetCursorMessage = 0x0020;
-        private const int CaptionLeftButtonDown = 0x00A1;
+        private const int FirstSizingHit = 10;
+        private const int LastSizingHit = 18;
+        private const int NonClientDoubleClickMessage = 0x00A3;
         private const int RestoreWindow = 9;
-        private const int SystemCommandMessage = 0x0112;
-        private const int SystemCommandMask = 0xFFF0;
-        private const int SystemCommandStep = 0x10;
-        private const int FirstOpacityCommand = 0x5010;
-        private const uint MenuString = 0x0000;
-        private const uint MenuPopup = 0x0010;
-        private const uint MenuByPosition = 0x0400;
+        private const int WindowCaptionStyle = 0x00C00000;
+        private const int WindowSizingFrameStyle = 0x00040000;
+        private const int WindowMinimizeStyle = 0x00020000;
+        private const int WindowMaximizeStyle = 0x00010000;
+
+        private static readonly CatalogCategory[] CatalogCategories =
+        {
+            new CatalogCategory("塔防", 59, true),
+            new CatalogCategory("策略", 8),
+            new CatalogCategory("双人", 1, true),
+            new CatalogCategory("益智", 5),
+            new CatalogCategory("动作", 2),
+            new CatalogCategory("冒险", 6),
+            new CatalogCategory("射击", 4),
+            new CatalogCategory("经营", 49),
+            new CatalogCategory("休闲", 12),
+            new CatalogCategory("体育", 3),
+            new CatalogCategory("过关", 90, true),
+            new CatalogCategory("棋牌", 7),
+            new CatalogCategory("敏捷", 11),
+            new CatalogCategory("装扮", 16),
+            new CatalogCategory("儿童", 13),
+            new CatalogCategory("搞笑", 1),
+            new CatalogCategory("综合", 9)
+        };
+
+        private static readonly Dictionary<string, string> FlashAssetServers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "server.js", "s1.4399.com" },
+            { "server2.js", "s7.4399.com" },
+            { "server3.js", "nitrome.com.4399.com" },
+            { "server4.js", "s8.4399.com" },
+            { "server5.js", "s5.4399.com" },
+            { "server8.js", "flashs1.4399.com" },
+            { "server9.js", "s2.4399.com" },
+            { "server10.js", "s6.4399.com" },
+            { "server11.js", "s4.4399.com" },
+            { "server12.js", "sbig.4399.com" },
+            { "serversda.js", "sda.4399.com" },
+            { "serverszhong.js", "szhong.4399.com" },
+            { "serversxiao.js", "sxiao.4399.com" },
+            { "s15.js", "s15.4399.com" }
+        };
 
         private static readonly int[] OpacityPercentages = { 100, 90, 80, 70, 60, 50, 40, 30, 20 };
 
@@ -65,6 +105,9 @@ namespace MiniGameWindow
         private readonly string loginViewScriptPath;
         private readonly TableLayoutPanel library;
         private readonly Panel player;
+        private readonly DouyinView douyin;
+        private readonly WindowCaptionBar captionBar;
+        private readonly ContextMenuStrip opacityMenu;
         private readonly Label pageStatus;
         private readonly Label homeStatus;
         private readonly Button loginButton;
@@ -83,8 +126,9 @@ namespace MiniGameWindow
         private WebView2 browser;
         private bool loginOpenedManually;
         private WindowShortcuts shortcuts;
-        private IntPtr opacityMenu;
         private bool openingPage;
+        private bool showingDouyin;
+        private bool resumeGamePlayer;
         private FormWindowState expandedState = FormWindowState.Normal;
 
         public static void Run(string folder)
@@ -108,6 +152,8 @@ namespace MiniGameWindow
                 {
                     Application.EnableVisualStyles();
                     Application.SetCompatibleTextRenderingDefault(false);
+                    if (!WebViewRuntime.EnsureAvailable())
+                        return;
                     using (var window = new GameWindow(folder))
                         Application.Run(window);
                 }
@@ -128,9 +174,9 @@ namespace MiniGameWindow
             flashGameScriptPath = Path.Combine(folder, "Show4399FlashGame.js");
             gameAdScriptPath = Path.Combine(folder, "Hide4399GameAds.js");
             loginViewScriptPath = Path.Combine(folder, "Show4399Login.js");
-            Text = WindowCaption;
+            Text = SwitchCaption + WindowCaption;
             StartPosition = FormStartPosition.CenterScreen;
-            FormBorderStyle = FormBorderStyle.Sizable;
+            FormBorderStyle = FormBorderStyle.None;
             Size = new Size(440, 325);
             MinimumSize = new Size(300, 240);
             AutoScaleMode = AutoScaleMode.Dpi;
@@ -142,42 +188,34 @@ namespace MiniGameWindow
                 Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = BackColor
             };
             library.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            library.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+            library.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
             library.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-            var libraryBar = new Panel { Dock = DockStyle.Fill, Margin = new Padding(12, 6, 12, 0) };
-            loginButton = new Button
+            var libraryBar = new Panel
             {
-                Dock = DockStyle.Right, Text = "登录4399", Width = 74,
-                FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false, Cursor = Cursors.Hand,
-                BackColor = Color.White, ForeColor = Color.FromArgb(33, 55, 42)
+                Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(8, 2, 8, 2),
+                BackColor = WindowCaptionBar.ToolbarBackground
             };
-            loginButton.FlatAppearance.BorderColor = Color.FromArgb(215, 226, 215);
+            loginButton = WindowCaptionBar.CreateToolbarButton("登录4399", libraryBar.BackColor);
+            loginButton.Dock = DockStyle.Right;
+            loginButton.Width = 70;
             loginButton.Click += delegate
             {
                 loginOpenedManually = true;
                 OpenPage(loginButton, Login4399Address);
             };
-            var clearButton = new Button
-            {
-                Dock = DockStyle.Left, Text = "清除后台", Width = 70,
-                FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false, Cursor = Cursors.Hand,
-                BackColor = Color.White, ForeColor = Color.FromArgb(33, 55, 42)
-            };
-            clearButton.FlatAppearance.BorderColor = Color.FromArgb(215, 226, 215);
+            var clearButton = WindowCaptionBar.CreateToolbarButton("清除后台", libraryBar.BackColor);
+            clearButton.Dock = DockStyle.Left;
+            clearButton.Width = 66;
             clearButton.Click += delegate { ClearGameBackground(); };
-            importButton = new Button
-            {
-                Dock = DockStyle.Right, Text = "导入4399游戏", Width = 98,
-                FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false, Cursor = Cursors.Hand,
-                BackColor = Color.White, ForeColor = Color.FromArgb(33, 55, 42)
-            };
-            importButton.FlatAppearance.BorderColor = Color.FromArgb(215, 226, 215);
+            importButton = WindowCaptionBar.CreateToolbarButton("导入4399游戏", libraryBar.BackColor);
+            importButton.Dock = DockStyle.Right;
+            importButton.Width = 90;
             importButton.Click += delegate { ShowImportDialog(); };
             homeStatus = new Label
             {
                 Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, AutoEllipsis = true,
-                ForeColor = Color.FromArgb(33, 55, 42)
+                ForeColor = WindowCaptionBar.ToolbarText
             };
             libraryBar.Controls.Add(homeStatus);
             libraryBar.Controls.Add(clearButton);
@@ -306,8 +344,35 @@ namespace MiniGameWindow
                 ForeColor = Color.White, Visible = false
             };
             player.Controls.Add(pageStatus);
-            Controls.Add(player);
-            Controls.Add(library);
+            var content = new Panel { Dock = DockStyle.Fill };
+            content.Controls.Add(player);
+            content.Controls.Add(library);
+
+            douyin = new DouyinView(Path.Combine(appData, "DouyinWebView2"), Path.Combine(folder, "ShowDouyin.js"))
+            {
+                Dock = DockStyle.Fill, Visible = false
+            };
+            douyin.PageChanged += delegate
+            {
+                if (showingDouyin)
+                    UpdateWindowCaption();
+            };
+            content.Controls.Add(douyin);
+
+            int initialOpacity = (int)Math.Round(Opacity * 100);
+            opacityMenu = new ContextMenuStrip();
+            foreach (int percent in OpacityPercentages)
+            {
+                var item = new ToolStripMenuItem(percent + "%") { Tag = percent, Checked = percent == initialOpacity };
+                item.Click += delegate { SetWindowOpacity((int)item.Tag); };
+                opacityMenu.Items.Add(item);
+            }
+            Disposed += delegate { opacityMenu.Dispose(); };
+            captionBar = new WindowCaptionBar(this, GoBack, SwitchWindow,
+                SetWindowOpacity, position => opacityMenu.Show(position), initialOpacity);
+            Controls.Add(content);
+            Controls.Add(captionBar);
+            UpdateWindowCaption();
         }
 
         private Button CreateGameTile(GameEntry game)
@@ -496,7 +561,8 @@ namespace MiniGameWindow
             {
                 Text = "导入4399游戏", ClientSize = new Size(432, 360), MinimumSize = new Size(345, 275),
                 AutoScaleMode = AutoScaleMode.Dpi, StartPosition = FormStartPosition.CenterParent,
-                MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false, BackColor = BackColor
+                MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false, BackColor = BackColor,
+                Opacity = this.Opacity
             })
             using (var cardTips = new ToolTip())
             using (var checks = new CancellationTokenSource())
@@ -512,15 +578,25 @@ namespace MiniGameWindow
                 layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 33));
 
                 var searchBar = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(0, 3, 0, 3) };
+                var categoryBox = new ComboBox
+                {
+                    Dock = DockStyle.Left, Width = 96, DropDownStyle = ComboBoxStyle.DropDownList,
+                    AccessibleName = "游戏类型"
+                };
+                categoryBox.Items.Add("全部类型");
+                categoryBox.Items.AddRange(CatalogCategories);
+                categoryBox.SelectedIndex = 0;
                 var searchLabel = new Label
                 {
-                    Text = "搜索", Dock = DockStyle.Left, Width = 37, TextAlign = ContentAlignment.MiddleLeft
+                    Text = "搜索", Dock = DockStyle.Left, Width = 44, Padding = new Padding(7, 0, 0, 0),
+                    TextAlign = ContentAlignment.MiddleLeft
                 };
                 var searchBox = new TextBox { Dock = DockStyle.Fill, AccessibleName = "搜索游戏", MaxLength = 60 };
                 var onlineSearch = new Button { Dock = DockStyle.Right, Text = "搜索4399", Width = 83 };
                 searchBar.Controls.Add(searchBox);
                 searchBar.Controls.Add(onlineSearch);
                 searchBar.Controls.Add(searchLabel);
+                searchBar.Controls.Add(categoryBox);
 
                 var status = new Label
                 {
@@ -550,6 +626,8 @@ namespace MiniGameWindow
                 var checkSlots = new SemaphoreSlim(3);
                 var checkToken = checks.Token;
                 var fetchedMatches = new HashSet<string>();
+                var allGames = new HashSet<string>();
+                var categoryGames = new HashSet<string>();
                 string searchFor = null;
                 CatalogBatch lastBatch = null;
                 string loadingText = null;
@@ -558,6 +636,8 @@ namespace MiniGameWindow
                 Action<string> refresh = message =>
                 {
                     string query = searchBox.Text.Trim();
+                    var category = categoryBox.SelectedItem as CatalogCategory;
+                    var scopedGames = category == null ? allGames : categoryGames;
                     bool matchesOnlineQuery = lastBatch != null && String.Equals(query, searchFor, StringComparison.OrdinalIgnoreCase);
                     bool hasMore = !matchesOnlineQuery || lastBatch.HasMore;
                     loadMore.Enabled = lookup == null && hasMore;
@@ -572,8 +652,9 @@ namespace MiniGameWindow
                     {
                         var game = card.Game;
                         string searchText = game.Title + " " + game.Keywords + " " + game.Id;
-                        bool matches = terms.All(term => searchText.IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0) ||
-                            (matchesOnlineQuery && fetchedMatches.Contains(game.Id));
+                        bool matches = scopedGames.Contains(game.Id) &&
+                            (terms.All(term => searchText.IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0) ||
+                             (matchesOnlineQuery && fetchedMatches.Contains(game.Id)));
                         bool installed = added.Contains(game.Id);
                         card.Tile.Parent.Visible = matches && !installed;
                         if (!matches)
@@ -589,8 +670,8 @@ namespace MiniGameWindow
                     }
                     grid.ResumeLayout();
 
-                    string emptyText = !matchesOnlineQuery ? "没有匹配的游戏，可搜索4399或粘贴网址" :
-                        hasMore ? "可继续加载更多游戏" : "4399 没有更多结果，可粘贴网址";
+                    string emptyText = !matchesOnlineQuery ? "没有匹配的游戏，可搜索或粘贴网址" :
+                        hasMore ? "本批暂无匹配，可加载更多" : "4399 没有更多结果，可粘贴网址";
                     status.Text = message ?? loadingText ??
                         (visible > 0 ? visible + " 款结果，" + available + " 款可添加" :
                             alreadyAdded > 0 ? "匹配的游戏已在列表中" : emptyText);
@@ -700,11 +781,13 @@ namespace MiniGameWindow
 
                 Func<string, bool, Task> loadOnline = async (query, append) =>
                 {
+                    var category = categoryBox.SelectedItem as CatalogCategory;
                     bool continuing = append && lastBatch != null && String.Equals(query, searchFor, StringComparison.OrdinalIgnoreCase);
                     if (continuing && !lastBatch.HasMore)
                         return;
 
-                    int page = continuing ? lastBatch.NextPage : (query.Length == 0 ? FirstCatalogPage : 1);
+                    int firstPage = query.Length == 0 && category == null ? FirstCatalogPage : 1;
+                    int page = continuing ? lastBatch.NextPage : firstPage;
                     var pending = continuing ? lastBatch.Pending : new GameEntry[0];
                     if (lookup != null)
                         lookup.Cancel();
@@ -716,13 +799,16 @@ namespace MiniGameWindow
                     var newCards = new List<CatalogCard>();
                     try
                     {
-                        var batch = await Task.Run(() => ReadOnlineCatalog(query, page, pending, request.Token));
+                        var batch = await Task.Run(() => ReadOnlineCatalog(query, category, page, pending, request.Token));
                         if (request.IsCancellationRequested || dialog.IsDisposed || !dialog.Visible)
                             return;
 
                         if (!continuing)
                             fetchedMatches.Clear();
-                        fetchedMatches.UnionWith(batch.Games.Select(game => game.Id));
+                        var batchIds = batch.Games.Select(game => game.Id);
+                        fetchedMatches.UnionWith(batchIds);
+                        var scopedGames = category == null ? allGames : categoryGames;
+                        scopedGames.UnionWith(batchIds);
                         searchFor = query;
                         lastBatch = batch;
 
@@ -767,9 +853,21 @@ namespace MiniGameWindow
 
                 grid.SuspendLayout();
                 foreach (var game in importCatalog)
+                {
+                    allGames.Add(game.Id);
                     addCard(game, CatalogState.Available);
+                }
                 grid.ResumeLayout();
 
+                categoryBox.SelectedIndexChanged += async delegate
+                {
+                    categoryGames.Clear();
+                    fetchedMatches.Clear();
+                    lastBatch = null;
+                    grid.AutoScrollPosition = Point.Empty;
+                    onlineSearch.Text = categoryBox.SelectedIndex == 0 ? "搜索4399" : "搜索分类";
+                    await loadOnline(searchBox.Text.Trim(), false);
+                };
                 searchBox.TextChanged += delegate { grid.AutoScrollPosition = Point.Empty; refresh(null); };
                 onlineSearch.Click += async delegate { await loadOnline(searchBox.Text.Trim(), false); };
                 loadMore.Click += async delegate { await loadOnline(searchBox.Text.Trim(), true); };
@@ -817,13 +915,13 @@ namespace MiniGameWindow
             return true;
         }
 
-        private bool ShowLinkImportDialog(IWin32Window owner)
+        private bool ShowLinkImportDialog(Form owner)
         {
             using (var dialog = new Form
             {
                 Text = "导入4399游戏", ClientSize = new Size(378, 128), AutoScaleMode = AutoScaleMode.Dpi,
                 StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
-                MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false
+                MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false, Opacity = owner.Opacity
             })
             {
                 var instruction = new Label
@@ -921,6 +1019,35 @@ namespace MiniGameWindow
             }
         }
 
+        private sealed class CatalogCategory
+        {
+            private readonly string id;
+            private readonly string name;
+            public readonly bool IsTopic;
+            public readonly string TagPath;
+
+            public CatalogCategory(string name, int id, bool isTopic = false)
+            {
+                this.name = name;
+                this.id = id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                IsTopic = isTopic;
+                TagPath = IsTopic ? "/special/" + this.id + ".htm" : PagePath(1);
+            }
+
+            public string PagePath(int page)
+            {
+                string number = page.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                return IsTopic
+                    ? "/special/GameOfSpecial" + id + "_new" + (page == 1 ? "" : "_" + number) + ".htm"
+                    : "/flash_fl/" + id + "_" + number + ".htm";
+            }
+
+            public override string ToString()
+            {
+                return name;
+            }
+        }
+
         private sealed class CatalogBatch
         {
             public readonly GameEntry[] Games;
@@ -937,7 +1064,8 @@ namespace MiniGameWindow
             public bool HasMore { get { return NextPage > 0 || Pending.Length > 0; } }
         }
 
-        private static CatalogBatch ReadOnlineCatalog(string query, int page, GameEntry[] pending, CancellationToken cancellation)
+        private static CatalogBatch ReadOnlineCatalog(string query, CatalogCategory category, int page,
+            GameEntry[] pending, CancellationToken cancellation)
         {
             bool searching = query.Length > 0;
             var candidates = new List<GameEntry>(pending.Take(CatalogBatchSize));
@@ -946,38 +1074,69 @@ namespace MiniGameWindow
             {
                 cancellation.ThrowIfCancellationRequested();
                 string pageNumber = page.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                string address = searching
-                    ? SearchPageAddress + Uri.EscapeDataString(query) + "&p=" + pageNumber
-                    : CatalogPageAddress + pageNumber + ".htm";
+                string address;
+                if (searching)
+                    address = SearchPageAddress + Uri.EscapeDataString(query) + "&p=" + pageNumber;
+                else if (category != null)
+                    address = GameSiteOrigin.TrimEnd('/') + category.PagePath(page);
+                else
+                    address = CatalogPageAddress + pageNumber + ".htm";
                 string html = Download4399Document(address);
                 cancellation.ThrowIfCancellationRequested();
 
-                var rows = ReadCatalogCandidates(html, searching);
+                var rows = ReadCatalogCandidates(html, searching, category);
                 int remaining = CatalogBatchSize - candidates.Count;
                 candidates.AddRange(rows.Take(remaining));
                 pending = rows.Skip(remaining).ToArray();
-                page = Regex.IsMatch(html, @"<a\b[^>]*>\s*下一页\s*</a>", RegexOptions.IgnoreCase) ? page + 1 : 0;
+                string nextLink = @"<a\b[^>]*>";
+                if (!searching && category != null)
+                    nextLink = @"<a\b[^>]*\bhref\s*=\s*['""](?:(?:https?:)?//www\.4399\.com)?" +
+                        Regex.Escape(category.PagePath(page + 1)) + @"['""][^>]*>";
+                page = Regex.IsMatch(html, nextLink + @"\s*下一页\s*</a>", RegexOptions.IgnoreCase) ? page + 1 : 0;
             }
 
             var ids = new HashSet<string>();
             return new CatalogBatch(candidates.Where(candidate => ids.Add(candidate.Id)).ToArray(), page, pending);
         }
 
-        private static List<GameEntry> ReadCatalogCandidates(string html, bool searching)
+        private static List<GameEntry> ReadCatalogCandidates(string html, bool searching, CatalogCategory category)
         {
+            bool topic = !searching && category != null && category.IsTopic;
             if (!searching)
             {
-                Match list = Regex.Match(html, @"<ul\b[^>]*\bclass\s*=\s*['""]tm_list['""][^>]*>(?<items>.*?)</ul\s*>",
+                string listTag;
+                if (topic)
+                    listTag = @"<ul\b[^>]*>";
+                else if (category != null)
+                    listTag = @"<ul\b(?=[^>]*\bid\s*=\s*['""]classic['""])(?=[^>]*\bclass\s*=\s*['""]list cf['""])[^>]*>";
+                else
+                    listTag = @"<ul\b[^>]*\bclass\s*=\s*['""]tm_list['""][^>]*>";
+                Match list = Regex.Match(html, listTag + @"(?<items>.*?)</ul\s*>",
                     RegexOptions.IgnoreCase | RegexOptions.Singleline);
                 if (!list.Success)
                     throw new InvalidDataException("无法读取 4399 的游戏目录。");
                 html = list.Groups["items"].Value;
             }
+            else if (category != null)
+            {
+                // 4399 labels each search result with its category and any topics.
+                string tagLink = @"\bhref\s*=\s*['""](?:(?:https?:)?//www\.4399\.com)?" +
+                    Regex.Escape(category.TagPath) + @"['""]";
+                var results = Regex.Split(html, @"<div\b[^>]*\bclass\s*=\s*['""]type_d['""][^>]*>",
+                    RegexOptions.IgnoreCase);
+                html = String.Join("\n", results.Skip(1).Where(result =>
+                {
+                    Match tags = Regex.Match(result, @"<div\b[^>]*\bclass\s*=\s*['""]cat['""][^>]*>(?<tags>.*?)</div\s*>",
+                        RegexOptions.IgnoreCase | RegexOptions.Singleline);
+                    return Regex.IsMatch(tags.Groups["tags"].Value, tagLink, RegexOptions.IgnoreCase);
+                }));
+            }
 
             var candidates = new List<GameEntry>();
             var ids = new HashSet<string>();
-            var rows = Regex.Matches(html, @"<a\b(?<link>[^>]+)>\s*<img\b(?<image>[^>]+)>\s*(?:<b>(?<caption>[^<]+)</b>)?",
-                RegexOptions.IgnoreCase);
+            string rowPattern = topic ? @"<a\b(?<link>[^>]+)>\s*(?<caption>[^<]+)</a\s*>" :
+                @"<a\b(?<link>[^>]+)>\s*<img\b(?<image>[^>]+)>\s*(?:<b>(?<caption>[^<]+)</b>)?";
+            var rows = Regex.Matches(html, rowPattern, RegexOptions.IgnoreCase);
             foreach (Match row in rows)
             {
                 string linkAttributes = row.Groups["link"].Value;
@@ -1228,16 +1387,30 @@ namespace MiniGameWindow
             flashAsset = null;
             Match frame = Regex.Match(html, @"<iframe\b[^>]*\bid\s*=\s*['""]flash22['""][^>]*>",
                 RegexOptions.IgnoreCase);
-            Match server = Regex.Match(html, @"/js/server(?<host>s(?:da|zhong|xiao))?\.js\b");
+            Match server = Regex.Match(html,
+                @"<script\b[^>]*\s+src\s*=\s*['""]/js/(?<file>server(?:[0-9]+|s(?:da|zhong|xiao))?\.js|s[0-9]+\.js)(?:[?#][^'""<>]*)?['""]",
+                RegexOptions.IgnoreCase);
+            string host;
+            FlashAssetServers.TryGetValue(server.Groups["file"].Value, out host);
+
             bool hasFrame = IsSizedGamePlayer(html, frame);
             bool isH5 = Regex.IsMatch(html, @"\bisHTML5\s*=\s*1\b");
             bool isFlash = Regex.IsMatch(html, @"\bisHTML5\s*=\s*0\b");
-            if (hasFrame && server.Groups["host"].Success &&
+            if (hasFrame && host != null && Regex.IsMatch(host, @"\A" + H5ServerPattern + @"\z") &&
                 Regex.IsMatch(frame.Value, @"/upload_swf/[^'""<>]+/" + H5EntryPattern + @"['""]", RegexOptions.IgnoreCase) &&
-                (isH5 || Regex.IsMatch(frame.Value, @"/index\.html?['""]", RegexOptions.IgnoreCase)))
+                (isH5 || (host != "s1.4399.com" && Regex.IsMatch(frame.Value, @"/index\.html?['""]", RegexOptions.IgnoreCase))))
                 return true;
 
-            if (!server.Success || isH5 || !Regex.IsMatch(html, @"/jss/flashopen1\.js\b"))
+            if (isH5)
+                return false;
+
+            if (Regex.IsMatch(html, @"<script\b[^>]*\s+src\s*=\s*['""]/jss/flashopen_cpp\.js['""]", RegexOptions.IgnoreCase))
+            {
+                flashAsset = ReadStandaloneFlashFrame(html);
+                return flashAsset != null;
+            }
+
+            if (host == null || !Regex.IsMatch(html, @"/jss/flashopen1\.js\b"))
                 return false;
 
             Match path = Regex.Match(html, @"\b_strGamePath\s*=\s*['""](?<asset>/upload_swf/[^'""\s<>]+)['""]");
@@ -1245,8 +1418,7 @@ namespace MiniGameWindow
                 return false;
 
             string assetPath = path.Groups["asset"].Value;
-            string host = server.Groups["host"].Success ? server.Groups["host"].Value : "s1";
-            string address = NormalizeFlashAsset("https://" + host + ".4399.com/4399swf" + assetPath);
+            string address = NormalizeFlashAsset("https://" + host + "/4399swf" + assetPath);
             if (address == null)
                 return false;
 
@@ -1258,20 +1430,46 @@ namespace MiniGameWindow
                     !Regex.IsMatch(html, @"<embed\b[^>]*\bid\s*=\s*['""]flashgame1['""]", RegexOptions.IgnoreCase))
                     return false;
             }
-            else if (!isFlash || !hasFrame || !Regex.IsMatch(frame.Value, Regex.Escape(assetPath) + @"['""]"))
+            else
             {
-                return false;
+                // The legacy player also treats score pages without an isHTML5 flag as Flash.
+                bool isScorePage = Regex.IsMatch(assetPath, @"/jifen(?:[0-9]*|3d)\.htm\z", RegexOptions.IgnoreCase);
+                if ((!isFlash && !isScorePage) || !hasFrame ||
+                    !Regex.IsMatch(frame.Value, Regex.Escape(assetPath) + @"['""]"))
+                    return false;
             }
 
             flashAsset = address;
             return true;
         }
 
+        private static string ReadStandaloneFlashFrame(string html)
+        {
+            Match layout = Regex.Match(html,
+                @"<div\b[^>]*\bid\s*=\s*['""]swfdiv['""][^>]*>\s*" +
+                @"(?:<script\b[^>]*>\s*document\.write\s*\(\s*['""]\s*)?" +
+                @"(?<frame><iframe\b[^>]*\bid\s*=\s*['""]flash22['""][^>]*>)",
+                RegexOptions.IgnoreCase);
+            string frame = layout.Groups["frame"].Value;
+            if (!HasPlayerDimensions(frame))
+                return null;
+
+            string source = ReadHtmlAttribute(frame, "src");
+            if (!source.EndsWith("/game1.htm", StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            return NormalizeFlashAsset(source.StartsWith("//", StringComparison.Ordinal) ? "https:" + source : source);
+        }
+
+        private static bool HasPlayerDimensions(string playerTag)
+        {
+            return Regex.IsMatch(playerTag, @"\bwidth\s*=\s*['""][1-9][0-9]*['""]", RegexOptions.IgnoreCase) &&
+                Regex.IsMatch(playerTag, @"\bheight\s*=\s*['""][1-9][0-9]*['""]", RegexOptions.IgnoreCase);
+        }
+
         private static bool IsSizedGamePlayer(string html, Match player)
         {
-            if (!player.Success ||
-                !Regex.IsMatch(player.Value, @"\bwidth\s*=\s*['""][1-9][0-9]*['""]", RegexOptions.IgnoreCase) ||
-                !Regex.IsMatch(player.Value, @"\bheight\s*=\s*['""][1-9][0-9]*['""]", RegexOptions.IgnoreCase))
+            if (!HasPlayerDimensions(player.Value))
                 return false;
 
             var containers = Regex.Matches(html, @"<[a-zA-Z][a-zA-Z0-9-]*\b[^>]*\bid\s*=\s*['""](?<name>bigdiv|middlediv|gamebox|swfdiv|game)['""][^>]*>")
@@ -1285,7 +1483,8 @@ namespace MiniGameWindow
         {
             Uri uri;
             if (!Uri.TryCreate(address, UriKind.Absolute, out uri) || uri.AbsoluteUri != address ||
-                !Regex.IsMatch(address, @"\Ahttps://(?:s1|sda|szhong|sxiao)\.4399\.com/4399swf/upload_swf/(?:[a-z0-9._~-]+/)+[a-z0-9._~-]+\.(?:swf|html?)\z",
+                !FlashAssetServers.ContainsValue(uri.Host) ||
+                !Regex.IsMatch(address, @"\Ahttps://(?:[a-z0-9]+\.)+4399\.com/4399swf/upload_swf/(?:[a-z0-9._~-]+/)+[a-z0-9._~-]+\.(?:swf|html?)\z",
                     RegexOptions.IgnoreCase))
                 return null;
 
@@ -1295,6 +1494,12 @@ namespace MiniGameWindow
         private static string FlashFrameAddress(string asset)
         {
             return asset.EndsWith(".swf", StringComparison.OrdinalIgnoreCase) ? asset + FlashFrameSuffix : asset;
+        }
+
+        private static string FormatH5GameScript(string script)
+        {
+            return script.Replace("MINI_GAME_H5_SERVER_PATTERN", H5ServerPattern)
+                .Replace("MINI_GAME_H5_ENTRY_PATTERN", H5EntryPattern);
         }
 
         private static string GameScriptCall(string script, string flashAsset)
@@ -1437,8 +1642,8 @@ namespace MiniGameWindow
             if (loadedPageAddress != pageAddress)
                 ShowPageLoading(pageAddress);
             library.Hide();
-            Text = PlayerCaption;
             player.Show();
+            UpdateWindowCaption();
             if (openingPage)
                 return;
 
@@ -1463,7 +1668,7 @@ namespace MiniGameWindow
                     core.Settings.AreDefaultContextMenusEnabled = false;
                     if (File.Exists(gameAdScriptPath))
                     {
-                        var adScript = File.ReadAllText(gameAdScriptPath).Replace("MINI_GAME_H5_ENTRY_PATTERN", H5EntryPattern);
+                        var adScript = FormatH5GameScript(File.ReadAllText(gameAdScriptPath));
                         await core.AddScriptToExecuteOnDocumentCreatedAsync(adScript);
                         if (IsDisposed || Disposing || browser == null || !ReferenceEquals(core, browser.CoreWebView2))
                             return;
@@ -1537,6 +1742,8 @@ namespace MiniGameWindow
         {
             core.AddWebResourceRequestedFilter(LegacyFlashCheckAddress, CoreWebView2WebResourceContext.Script,
                 CoreWebView2WebResourceRequestSourceKinds.Document);
+            core.AddWebResourceRequestedFilter(StandaloneFlashCheckAddress, CoreWebView2WebResourceContext.Script,
+                CoreWebView2WebResourceRequestSourceKinds.Document);
             core.AddWebResourceRequestedFilter("https://*.4399.com/4399swf/upload_swf/*" + FlashFrameSuffix,
                 CoreWebView2WebResourceContext.Document, CoreWebView2WebResourceRequestSourceKinds.Document);
             core.WebResourceRequested += delegate(object sender, CoreWebView2WebResourceRequestedEventArgs args)
@@ -1546,7 +1753,10 @@ namespace MiniGameWindow
                     return;
 
                 string referer = args.Request.Headers.GetHeader("Referer");
-                if (args.Request.Uri == LegacyFlashCheckAddress && referer == loadedPageAddress)
+                bool isLegacyCheck = args.Request.Uri == LegacyFlashCheckAddress ||
+                    (args.Request.Uri == StandaloneFlashCheckAddress &&
+                     asset.EndsWith("/game1.htm", StringComparison.OrdinalIgnoreCase));
+                if (isLegacyCheck && referer == loadedPageAddress)
                 {
                     // The obsolete plugin probe replaces the player even when Ruffle is available.
                     args.Response = core.Environment.CreateWebResourceResponse(new MemoryStream(), 200, "OK",
@@ -1709,7 +1919,7 @@ namespace MiniGameWindow
                 {
                     string script = File.ReadAllText(signingIn ? loginViewScriptPath : gameViewScriptPath);
                     if (!signingIn)
-                        script = GameScriptCall(script.Replace("MINI_GAME_H5_ENTRY_PATTERN", H5EntryPattern), loadedFlashAsset);
+                        script = GameScriptCall(FormatH5GameScript(script), loadedFlashAsset);
                     string result = await core.ExecuteScriptAsync(script);
                     signedIn = signingIn && result == "\"signed-in\"";
                     returnHome = signingIn && (signedIn || result == "\"return-home\"");
@@ -1807,75 +2017,90 @@ namespace MiniGameWindow
         private void ShowLibrary()
         {
             player.Hide();
-            Text = WindowCaption;
+            if (showingDouyin)
+            {
+                resumeGamePlayer = false;
+                return;
+            }
+
             library.Show();
+            UpdateWindowCaption();
             (selectedHomeButton ?? importButton).Focus();
         }
 
-        private void AddOpacityMenu()
+        private void SwitchWindow()
         {
-            var systemMenu = GetSystemMenu(Handle, false);
-            if (systemMenu == IntPtr.Zero)
-                return;
-
-            var submenu = CreatePopupMenu();
-            if (submenu == IntPtr.Zero)
-                return;
-
-            try
+            if (showingDouyin)
             {
-                for (int index = 0; index < OpacityPercentages.Length; index++)
-                {
-                    int command = FirstOpacityCommand + index * SystemCommandStep;
-                    if (!AppendMenuW(submenu, MenuString, new IntPtr(command), OpacityPercentages[index] + "%"))
-                        return;
-                }
+                douyin.DeactivateView();
+                douyin.Hide();
+                showingDouyin = false;
 
-                if (!AppendMenuW(systemMenu, MenuPopup, submenu, "不透明度"))
-                    return;
+                if (resumeGamePlayer && selectedHomeButton != null && requestedPageAddress != null)
+                    OpenPage(selectedHomeButton, requestedPageAddress);
+                else
+                    ShowLibrary();
+                return;
+            }
 
-                opacityMenu = submenu;
-                int selected = Array.IndexOf(OpacityPercentages, (int)Math.Round(Opacity * 100));
-                if (selected >= 0)
-                    MarkOpacitySelection(selected);
-            }
-            finally
-            {
-                // 附加成功后，子菜单的生命周期由系统菜单管理。
-                if (opacityMenu != submenu)
-                    DestroyMenu(submenu);
-            }
+            resumeGamePlayer = player.Visible;
+            showingDouyin = true;
+            player.Hide();
+            library.Hide();
+            douyin.Show();
+            douyin.BringToFront();
+            UpdateWindowCaption();
+            douyin.Open();
         }
 
-        private bool TrySetOpacity(IntPtr parameter)
+        private bool HasCaptionBack()
         {
-            int command = (int)(parameter.ToInt64() & SystemCommandMask);
-            int offset = command - FirstOpacityCommand;
-            if (opacityMenu == IntPtr.Zero || offset < 0 || offset >= OpacityPercentages.Length * SystemCommandStep)
-                return false;
-
-            int selected = offset / SystemCommandStep;
-            Opacity = OpacityPercentages[selected] / 100.0;
-            MarkOpacitySelection(selected);
-            return true;
+            return showingDouyin ? douyin.CanReturnToList : player != null && player.Visible;
         }
 
-        private void MarkOpacitySelection(int selected)
+        private void GoBack()
         {
-            if (opacityMenu != IntPtr.Zero)
-                CheckMenuRadioItem(opacityMenu, 0, (uint)(OpacityPercentages.Length - 1), (uint)selected, MenuByPosition);
+            if (showingDouyin)
+                douyin.BackToList();
+            else
+                ShowLibrary();
+        }
+
+        private void UpdateWindowCaption()
+        {
+            bool hasBack = HasCaptionBack();
+            string caption = showingDouyin ? DouyinCaption : WindowCaption;
+            captionBar.UpdateMode(showingDouyin, hasBack);
+            Text = (hasBack ? BackCaption : String.Empty) + SwitchCaption + caption;
+        }
+
+        private void SetWindowOpacity(int percent)
+        {
+            Opacity = percent / 100.0;
+            captionBar.UpdateOpacity(percent);
+            foreach (ToolStripMenuItem item in opacityMenu.Items)
+                item.Checked = (int)item.Tag == percent;
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var parameters = base.CreateParams;
+                parameters.Style &= ~WindowCaptionStyle;
+                parameters.Style |= WindowSizingFrameStyle | WindowMinimizeStyle | WindowMaximizeStyle;
+                return parameters;
+            }
         }
 
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
             shortcuts = new WindowShortcuts(Handle);
-            AddOpacityMenu();
         }
 
         protected override void OnHandleDestroyed(EventArgs e)
         {
-            opacityMenu = IntPtr.Zero;
             if (shortcuts != null)
             {
                 shortcuts.Dispose();
@@ -1896,6 +2121,8 @@ namespace MiniGameWindow
         protected override void OnResize(EventArgs e)
         {
             base.OnResize(e);
+            if (captionBar != null)
+                captionBar.UpdateMaximizeButton();
             if (WindowState != FormWindowState.Minimized)
                 expandedState = WindowState;
         }
@@ -1907,36 +2134,11 @@ namespace MiniGameWindow
             base.OnDeactivate(e);
         }
 
-        private bool IsBackCaption(int screenX)
-        {
-            if (player == null || !player.Visible)
-                return false;
-
-            int left = PointToScreen(Point.Empty).X;
-            int width = BackCaptionWidth * DeviceDpi / 96;
-            return screenX >= left && screenX < left + width;
-        }
-
         protected override void WndProc(ref Message message)
         {
-            // Use the native title-bar hit test so the rest of the frame keeps its standard behavior.
-            if (message.Msg == CaptionLeftButtonDown && message.WParam.ToInt64() == CaptionHit &&
-                IsBackCaption(unchecked((short)message.LParam.ToInt64())))
-            {
-                ShowLibrary();
-                message.Result = IntPtr.Zero;
-                return;
-            }
-
-            if (message.Msg == SetCursorMessage && message.WParam == message.HWnd &&
-                (message.LParam.ToInt64() & 0xFFFF) == CaptionHit && IsBackCaption(Cursor.Position.X))
-            {
-                Cursor.Current = Cursors.Hand;
-                message.Result = new IntPtr(1);
-                return;
-            }
-
-            if (message.Msg == SystemCommandMessage && TrySetOpacity(message.WParam))
+            int hit = (int)message.WParam.ToInt64();
+            if (message.Msg == NonClientDoubleClickMessage &&
+                (hit == CaptionHit || (hit >= FirstSizingHit && hit <= LastSizingHit)))
             {
                 message.Result = IntPtr.Zero;
                 return;
@@ -1961,21 +2163,6 @@ namespace MiniGameWindow
                 Activate();
             }
         }
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr GetSystemMenu(IntPtr window, bool revert);
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr CreatePopupMenu();
-
-        [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-        private static extern bool AppendMenuW(IntPtr menu, uint flags, IntPtr item, string label);
-
-        [DllImport("user32.dll")]
-        private static extern bool CheckMenuRadioItem(IntPtr menu, uint first, uint last, uint selected, uint flags);
-
-        [DllImport("user32.dll")]
-        private static extern bool DestroyMenu(IntPtr menu);
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetForegroundWindow();

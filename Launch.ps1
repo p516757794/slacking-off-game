@@ -23,8 +23,12 @@ try {
     $gbk = [Text.Encoding]::GetEncoding(936)
     $windowSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'GameWindow.cs'), $gbk)
     $shortcutSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'WindowShortcuts.cs'), $gbk)
-    $references = @('System.dll', 'System.Core.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll', $coreAssembly, $formsAssembly)
-    Add-Type -TypeDefinition ($windowSource + [Environment]::NewLine + $shortcutSource) -Language CSharp -ReferencedAssemblies $references -IgnoreWarnings
+    $douyinSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'DouyinView.cs'), $gbk)
+    $captionSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'WindowCaptionBar.cs'), $gbk)
+    $runtimeSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'WebViewRuntime.cs'), $gbk)
+    $references = @('System.dll', 'System.Core.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Net.Http.dll', $coreAssembly, $formsAssembly)
+    $sources = @($windowSource, $shortcutSource, $douyinSource, $captionSource, $runtimeSource) -join [Environment]::NewLine
+    Add-Type -TypeDefinition $sources -Language CSharp -ReferencedAssemblies $references -IgnoreWarnings
     [MiniGameWindow.GameWindow]::Run($PSScriptRoot)
 }
 catch {
