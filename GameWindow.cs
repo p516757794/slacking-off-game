@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -43,7 +42,6 @@ namespace MiniGameWindow
         private const string BackCaption = "← 返回  |  ";
         private const string SwitchCaption = "切换窗口  |  ";
         private const int GameIconSize = 32;
-        private const int IconDrawingSize = 62;
         private const int CaptionHit = 2;
         private const int FirstSizingHit = 10;
         private const int LastSizingHit = 18;
@@ -168,7 +166,7 @@ namespace MiniGameWindow
         {
             var appData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MiniGameWindow");
             gameListPath = Path.Combine(appData, "GameList.tsv");
-            coverCachePath = Path.Combine(appData, "Covers");
+            coverCachePath = Path.Combine(appData, "Icons");
             browserDataPath = Path.Combine(appData, "WebView2");
             gameViewScriptPath = Path.Combine(folder, "Show4399Game.js");
             flashGameScriptPath = Path.Combine(folder, "Show4399FlashGame.js");
@@ -244,34 +242,24 @@ namespace MiniGameWindow
             defaultGames = new[]
             {
                 new GameEntry("植物大战\n僵尸H5", "242044_3.htm",
-                    () => CreateSproutIcon(Color.FromArgb(219, 239, 217), Color.FromArgb(49, 109, 63)),
                     keywords: "塔防 策略 植物 僵尸 初代", thumbnail: CatalogImageBaseAddress + "2024/6/27/4399_11154408081.jpg"),
                 new GameEntry("杂交植物\n大战僵尸", "249857_3.htm",
-                    () => CreateSproutIcon(Color.FromArgb(241, 229, 251), Color.FromArgb(114, 61, 143)),
                     keywords: "塔防 策略 植物 僵尸 杂交版", thumbnail: CatalogImageBaseAddress + "2025/4/10/4399_15275235777.jpg"),
                 new GameEntry("植物大战\n僵尸3D版", "256363_2.htm",
-                    () => CreateSproutIcon(Color.FromArgb(221, 242, 240), Color.FromArgb(40, 116, 120)),
                     keywords: "塔防 策略 植物 僵尸 3D", thumbnail: CatalogImageBaseAddress + "2025/11/21/4399_14393013314.jpg"),
                 new GameEntry("双人植物\n大战僵尸", "234553_2.htm",
-                    () => CreateSproutIcon(Color.FromArgb(249, 236, 208), Color.FromArgb(155, 102, 43)),
                     keywords: "塔防 策略 植物 僵尸 双人", thumbnail: CatalogImageBaseAddress + "2023/5/31/4399_16360281202.jpg"),
                 new GameEntry("超级植物\n僵尸大战", "249442_3.htm",
-                    () => CreateSproutIcon(Color.FromArgb(246, 230, 219), Color.FromArgb(164, 74, 49)),
                     keywords: "塔防 策略 植物 僵尸", thumbnail: CatalogImageBaseAddress + "2025/3/25/4399_14582905249.jpg"),
                 new GameEntry("皇城突袭H5", "219311_4.htm",
-                    CreateCastleIcon,
                     keywords: "塔防 策略 皇家守卫军 王国保卫战", thumbnail: CatalogImageBaseAddress + "2021/4/6/4399_17354634008.jpg"),
                 new GameEntry("美食大战\n老鼠H5", "195383_4.htm",
-                    () => CreateTowerIcon(Color.FromArgb(251, 229, 214), Color.FromArgb(174, 87, 48)),
                     keywords: "塔防 策略", thumbnail: CatalogImageBaseAddress + "2018/2/5/4399_15485211172.jpg"),
                 new GameEntry("小怪兽塔防\n2H5", "226311_4.htm",
-                    () => CreateTowerIcon(Color.FromArgb(221, 237, 251), Color.FromArgb(51, 102, 154)),
                     keywords: "塔防 策略", thumbnail: CatalogImageBaseAddress + "2013/1/8/4399_08383847771.jpg"),
                 new GameEntry("皇家攻防战\n2H5", "226947_3.htm",
-                    () => CreateTowerIcon(Color.FromArgb(245, 231, 202), Color.FromArgb(151, 101, 48)),
                     keywords: "塔防 策略", thumbnail: CatalogImageBaseAddress + "2015/6/21/4399_10523264809.jpg"),
                 new GameEntry("猫咪王国\n保卫战", "225879_2.htm",
-                    () => CreateTowerIcon(Color.FromArgb(247, 226, 236), Color.FromArgb(150, 67, 110)),
                     keywords: "塔防 策略", thumbnail: CatalogImageBaseAddress + "2022/3/7/4399_15493063883.jpg")
             };
             importCatalog = defaultGames.Concat(new[]
@@ -377,16 +365,14 @@ namespace MiniGameWindow
 
         private Button CreateGameTile(GameEntry game)
         {
-            var icon = game.IconFactory == null
-                ? CreateTowerIcon(Color.FromArgb(221, 237, 251), Color.FromArgb(51, 102, 154))
-                : game.IconFactory();
             var font = new Font("Microsoft YaHei UI", 8.25F, FontStyle.Regular);
             var tile = new Button
             {
-                Text = game.Caption, AccessibleName = game.Title, AutoEllipsis = game.IconFactory == null, UseMnemonic = false,
+                Text = game.DisplayCaption, AccessibleName = game.DisplayCaption.Replace("\n", ""),
+                AutoEllipsis = true, UseMnemonic = false,
                 Tag = game,
                 Width = 76, Height = 74, Margin = new Padding(2),
-                Image = icon, TextImageRelation = TextImageRelation.ImageAboveText,
+                Image = CreateDefaultGameIcon(), TextImageRelation = TextImageRelation.ImageAboveText,
                 ImageAlign = ContentAlignment.MiddleCenter, TextAlign = ContentAlignment.MiddleCenter,
                 Font = font, FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false,
                 Cursor = Cursors.Hand, BackColor = Color.White, ForeColor = Color.FromArgb(33, 55, 42)
@@ -415,6 +401,8 @@ namespace MiniGameWindow
                     return;
 
                 coverRequested = true;
+                if (gameListReadable && NormalizeGameTitle(game.Title).Length == 0)
+                    await RepairLibraryTitle(tile, game.Id);
                 await LoadThumbnail(tile, coverSlots, () => ReadLibraryThumbnail(game));
             };
             tile.HandleCreated += requestCover;
@@ -426,25 +414,24 @@ namespace MiniGameWindow
         {
             public readonly string Caption;
             public readonly string Page;
-            public readonly Func<Bitmap> IconFactory;
             public readonly string Keywords;
             public readonly string Thumbnail;
             public readonly bool IsPinned;
             public readonly string FlashAsset;
 
-            public GameEntry(string caption, string page, Func<Bitmap> iconFactory = null,
-                string keywords = "", string thumbnail = null, bool isPinned = false, string flashAsset = null)
+            public GameEntry(string caption, string page, string keywords = "",
+                string thumbnail = null, bool isPinned = false, string flashAsset = null)
             {
                 Caption = caption;
                 Page = page;
-                IconFactory = iconFactory;
-                Keywords = keywords;
+                    Keywords = keywords;
                 Thumbnail = thumbnail;
                 IsPinned = isPinned;
                 FlashAsset = page == FishingGamePage ? FishingFrameAddress : flashAsset;
             }
 
             public string Title { get { return Caption.Replace("\n", String.Empty); } }
+            public string DisplayCaption { get { return NormalizeGameTitle(Title).Length == 0 ? "游戏 " + Id : Caption; } }
             public string Id { get { return Page.Split(new[] { '_', '.' })[0]; } }
             public string Address { get { return GamePageBaseAddress + Page; } }
         }
@@ -468,7 +455,7 @@ namespace MiniGameWindow
                     bool isPinned = fields.Length >= 4 && fields[3] == "1";
                     string flashAsset = fields.Length == 5 ? NormalizeFlashAsset(fields[4]) : null;
                     var game = new GameEntry(known == null ? fields[1] : known.Caption, fields[0],
-                        known == null ? null : known.IconFactory, known == null ? "" : known.Keywords,
+                        known == null ? "" : known.Keywords,
                         cover ?? (known == null ? null : known.Thumbnail), isPinned, flashAsset);
                     if (!ids.Add(game.Id))
                         throw new InvalidDataException();
@@ -493,7 +480,7 @@ namespace MiniGameWindow
             }
         }
 
-        private bool SaveGameList(List<GameEntry> updatedGames, IWin32Window owner)
+        private bool SaveGameList(List<GameEntry> updatedGames, IWin32Window owner, bool showError = true)
         {
             string temporaryPath = gameListPath + ".tmp";
             try
@@ -514,8 +501,9 @@ namespace MiniGameWindow
             }
             catch (Exception error)
             {
-                MessageBox.Show(owner, "游戏列表保存失败。\n" + error.Message, WindowCaption,
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                if (showError)
+                    MessageBox.Show(owner, "游戏列表保存失败。\n" + error.Message, WindowCaption,
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return false;
             }
         }
@@ -526,8 +514,8 @@ namespace MiniGameWindow
                 return;
 
             var game = (GameEntry)tile.Tag;
-            var updated = new GameEntry(game.Caption, game.Page, game.IconFactory,
-                game.Keywords, game.Thumbnail, !game.IsPinned, game.FlashAsset);
+            var updated = new GameEntry(game.Caption, game.Page, game.Keywords,
+                game.Thumbnail, !game.IsPinned, game.FlashAsset);
             var updatedGames = games.Select(entry => entry == game ? updated : entry).ToList();
             if (!SaveGameList(updatedGames, this))
                 return;
@@ -689,8 +677,7 @@ namespace MiniGameWindow
                         default: stateText = "检查中…"; break;
                     }
 
-                    var title = card.Game.Title;
-                    card.Tile.Text = title.Length > 0 ? card.Game.Caption : "游戏 " + card.Game.Id;
+                    card.Tile.Text = card.Game.DisplayCaption;
                     card.Tile.AccessibleName = card.Tile.Text.Replace("\n", "");
                     card.Tile.AccessibleDescription = stateText;
                     card.Status.Text = stateText;
@@ -701,12 +688,17 @@ namespace MiniGameWindow
 
                 Action<CatalogCard> requestThumbnail = async card =>
                 {
-                    string address = card.Game.Thumbnail;
-                    if (address == null || card.ThumbnailRequested || card.Tile.IsDisposed || !card.Tile.Visible)
+                    var game = card.Game;
+                    if (card.ThumbnailRequested || card.Tile.IsDisposed || !card.Tile.Visible ||
+                        (card.State == CatalogState.Checking && game.Thumbnail == null))
                         return;
 
                     card.ThumbnailRequested = true;
-                    await LoadThumbnail(card.Tile, thumbnailSlots, () => ReadCatalogThumbnail(address));
+                    await LoadThumbnail(card.Tile, thumbnailSlots, () =>
+                    {
+                        bool isIcon;
+                        return ReadGameThumbnail(game, out isIcon);
+                    });
                 };
 
                 Action<CatalogCard> checkCard = async card =>
@@ -726,7 +718,6 @@ namespace MiniGameWindow
 
                         card.Game = checkedGame;
                         showCardState(card, supported ? CatalogState.Available : CatalogState.Unsupported);
-                        requestThumbnail(card);
                     }
                     catch (OperationCanceledException)
                     {
@@ -743,6 +734,7 @@ namespace MiniGameWindow
                         if (acquired)
                             checkSlots.Release();
                     }
+                    requestThumbnail(card);
                     refresh(null);
                 };
 
@@ -1150,16 +1142,13 @@ namespace MiniGameWindow
                     continue;
 
                 string imageAttributes = row.Groups["image"].Value;
-                string caption = WebUtility.HtmlDecode(row.Groups["caption"].Value);
-                if (String.IsNullOrWhiteSpace(caption))
-                    caption = ReadHtmlAttribute(imageAttributes, "alt");
-                if (String.IsNullOrWhiteSpace(caption))
-                    caption = ReadHtmlAttribute(imageAttributes, "title");
-                if (String.IsNullOrWhiteSpace(caption))
-                    caption = ReadHtmlAttribute(linkAttributes, "title");
-                caption = Regex.Replace(caption, @"\s+", " ").Trim();
-                if (caption.Length > 120)
-                    caption = String.Empty;
+                string caption = NormalizeGameTitle(WebUtility.HtmlDecode(row.Groups["caption"].Value));
+                if (caption.Length == 0)
+                    caption = NormalizeGameTitle(ReadHtmlAttribute(imageAttributes, "alt"));
+                if (caption.Length == 0)
+                    caption = NormalizeGameTitle(ReadHtmlAttribute(imageAttributes, "title"));
+                if (caption.Length == 0)
+                    caption = NormalizeGameTitle(ReadHtmlAttribute(linkAttributes, "title"));
 
                 candidates.Add(new GameEntry(caption, route.Groups["page"].Value,
                     thumbnail: ReadCatalogThumbnailAddress(imageAttributes)));
@@ -1169,7 +1158,7 @@ namespace MiniGameWindow
 
         private static string ReadCatalogThumbnailAddress(string imageAttributes)
         {
-            foreach (string attribute in new[] { "lz_src", "src" })
+            foreach (string attribute in new[] { "lz_src", "data-src", "data-original", "data-lazy-src", "src" })
             {
                 string image = NormalizeCoverAddress(ReadHtmlAttribute(imageAttributes, attribute));
                 if (image != null)
@@ -1180,45 +1169,96 @@ namespace MiniGameWindow
 
         private static string NormalizeCoverAddress(string address)
         {
+            if (String.IsNullOrWhiteSpace(address))
+                return null;
+
             address = address.Trim();
             if (address.StartsWith("//", StringComparison.Ordinal))
                 address = "https:" + address;
             else if (address.StartsWith("http:", StringComparison.OrdinalIgnoreCase))
                 address = "https:" + address.Substring(5);
 
-            return Regex.IsMatch(address, @"\Ahttps://imga[0-9]+\.5054399\.com/upload_pic/[a-zA-Z0-9_./-]+\.(?:jpg|jpeg|png|gif)\z",
-                RegexOptions.IgnoreCase) ? address : null;
+            Uri image;
+            if (!Uri.TryCreate(address, UriKind.Absolute, out image) || image.Scheme != Uri.UriSchemeHttps ||
+                !image.IsDefaultPort || image.UserInfo.Length > 0 || image.Fragment.Length > 0)
+                return null;
+
+            const string imagePath = @"\A(?:imga[0-9]+\.5054399\.com/upload_pic|fs\.img4399\.com/ma)/[a-zA-Z0-9_./-]+\.(?:jpg|jpeg|png|gif)\z";
+            return Regex.IsMatch(image.Host + image.AbsolutePath, imagePath, RegexOptions.IgnoreCase) ? image.AbsoluteUri : null;
         }
 
-        private static string ReadGameCover(string html)
+        private static IEnumerable<string> ReadGameCoverAddresses(string html)
         {
             foreach (Match tag in Regex.Matches(html, @"<meta\b(?<attributes>[^>]+)>", RegexOptions.IgnoreCase))
             {
                 string attributes = tag.Groups["attributes"].Value;
-                if (!String.Equals(ReadHtmlAttribute(attributes, "property"), "og:image", StringComparison.OrdinalIgnoreCase))
+                string property = ReadHtmlAttribute(attributes, "property");
+                if (!Regex.IsMatch(property, @"\Aog:image(?::secure_url)?\z", RegexOptions.IgnoreCase) &&
+                    !String.Equals(ReadHtmlAttribute(attributes, "name"), "twitter:image", StringComparison.OrdinalIgnoreCase) &&
+                    !String.Equals(ReadHtmlAttribute(attributes, "itemprop"), "thumbnailUrl", StringComparison.OrdinalIgnoreCase))
                     continue;
 
                 string address = NormalizeCoverAddress(ReadHtmlAttribute(attributes, "content"));
                 if (address != null)
-                    return address;
+                    yield return address;
             }
 
-            Match titleTag = Regex.Match(html, @"<title\b[^>]*>(?<title>[^<]+)</title>", RegexOptions.IgnoreCase);
-            string title = WebUtility.HtmlDecode(titleTag.Groups["title"].Value).Split('_')[0].Trim();
+            string title = ReadGameTitle(html);
             if (title.Length == 0)
-                return null;
+                yield break;
 
             foreach (Match tag in Regex.Matches(html, @"<img\b(?<attributes>[^>]+)>", RegexOptions.IgnoreCase))
             {
                 string attributes = tag.Groups["attributes"].Value;
-                if (ReadHtmlAttribute(attributes, "alt").Trim() != title && ReadHtmlAttribute(attributes, "title").Trim() != title)
+                if (!String.Equals(ReadHtmlAttribute(attributes, "alt").Trim(), title, StringComparison.OrdinalIgnoreCase) &&
+                    !String.Equals(ReadHtmlAttribute(attributes, "title").Trim(), title, StringComparison.OrdinalIgnoreCase))
                     continue;
 
                 string address = ReadCatalogThumbnailAddress(attributes);
                 if (address != null)
-                    return address;
+                    yield return address;
             }
-            return null;
+        }
+
+        private static IEnumerable<string> ReadGameScreenshotAddresses(string html)
+        {
+            const string label = @"游戏截图|游戏画面|游戏预览|\A截图\z|\bscreenshot\b";
+            foreach (Match tag in Regex.Matches(html, @"<img\b(?<attributes>[^>]+)>", RegexOptions.IgnoreCase))
+            {
+                string attributes = tag.Groups["attributes"].Value;
+                if (!Regex.IsMatch(ReadHtmlAttribute(attributes, "alt").Trim(), label, RegexOptions.IgnoreCase) &&
+                    !Regex.IsMatch(ReadHtmlAttribute(attributes, "title").Trim(), label, RegexOptions.IgnoreCase))
+                    continue;
+
+                string address = ReadCatalogThumbnailAddress(attributes);
+                if (address != null)
+                    yield return address;
+            }
+        }
+
+        private static string ReadGameTitle(string html)
+        {
+            const string suffix = @"(?:_\s*|[,，]\s*)(?:[^_,，]*小游戏|4399(?:小游戏)?\b).*$";
+            Match heading = Regex.Match(html, @"<h1\b[^>]*>(?<title>.*?)</h1\s*>",
+                RegexOptions.IgnoreCase | RegexOptions.Singleline);
+            string headingText = Regex.Replace(heading.Groups["title"].Value, @"<[^>]+>", "");
+            string title = NormalizeGameTitle(WebUtility.HtmlDecode(headingText));
+            if (title.Length > 0)
+                return title;
+
+            Match titleTag = Regex.Match(html, @"<title\b[^>]*>(?<title>[^<]+)</title>", RegexOptions.IgnoreCase);
+            string pageTitle = WebUtility.HtmlDecode(titleTag.Groups["title"].Value);
+            return NormalizeGameTitle(Regex.Replace(pageTitle, suffix, ""));
+        }
+
+        private static string NormalizeGameTitle(string title)
+        {
+            if (String.IsNullOrWhiteSpace(title) || title.IndexOf('\uFFFD') >= 0 ||
+                title.IndexOf("锟斤拷", StringComparison.Ordinal) >= 0)
+                return String.Empty;
+
+            string normalized = Regex.Replace(title, @"\s+", " ").Trim();
+            return normalized.Length <= 120 && Regex.IsMatch(normalized, @"[\p{L}\p{N}]") ? normalized : String.Empty;
         }
 
         private static string ReadHtmlAttribute(string attributes, string name)
@@ -1256,6 +1296,63 @@ namespace MiniGameWindow
             }
         }
 
+        private static Bitmap CreateDefaultGameIcon()
+        {
+            var icon = new Bitmap(GameIconSize, GameIconSize);
+            using (var graphics = Graphics.FromImage(icon))
+            using (var background = new SolidBrush(Color.FromArgb(225, 235, 229)))
+            using (var controller = new SolidBrush(Color.FromArgb(61, 103, 84)))
+            {
+                graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                graphics.FillEllipse(background, 1, 1, 30, 30);
+                graphics.FillEllipse(controller, 5, 11, 12, 12);
+                graphics.FillRectangle(controller, 11, 11, 10, 9);
+                graphics.FillEllipse(controller, 15, 11, 12, 12);
+                graphics.FillRectangle(Brushes.White, 10, 14, 2, 6);
+                graphics.FillRectangle(Brushes.White, 8, 16, 6, 2);
+                graphics.FillEllipse(Brushes.White, 18, 16, 3, 3);
+                graphics.FillEllipse(Brushes.White, 21, 13, 3, 3);
+            }
+            return icon;
+        }
+
+        private async Task RepairLibraryTitle(Button tile, string id)
+        {
+            await coverSlots.WaitAsync();
+            try
+            {
+                if (tile.IsDisposed)
+                    return;
+
+                string title;
+                try
+                {
+                    title = await Task.Run(() => ReadGameTitle(DownloadGamePage(id + ".htm")));
+                }
+                catch (Exception)
+                {
+                    return;
+                }
+                if (title.Length == 0 || tile.IsDisposed || IsDisposed || Disposing)
+                    return;
+
+                var current = (GameEntry)tile.Tag;
+                if (!games.Contains(current))
+                    return;
+
+                var updated = new GameEntry(title, current.Page, current.Keywords,
+                    current.Thumbnail, current.IsPinned, current.FlashAsset);
+                var updatedGames = games.Select(entry => entry == current ? updated : entry).ToList();
+                if (SaveGameList(updatedGames, this, showError: false))
+                    tile.Tag = updated;
+                tile.Text = tile.AccessibleName = title;
+            }
+            finally
+            {
+                coverSlots.Release();
+            }
+        }
+
         private Bitmap ReadLibraryThumbnail(GameEntry game)
         {
             string cacheFile = Path.Combine(coverCachePath, game.Id + ".png");
@@ -1267,7 +1364,7 @@ namespace MiniGameWindow
                     {
                         using (var image = Image.FromStream(data, false, true))
                         {
-                            if (image.Width <= 44 && image.Height <= 32)
+                            if (image.Width <= GameIconSize && image.Height <= GameIconSize)
                                 return new Bitmap(image);
                         }
                     }
@@ -1275,23 +1372,14 @@ namespace MiniGameWindow
             }
             catch (Exception)
             {
-                // The original icon is still available if a cover cannot be loaded.
+                // Try the official image sources if the cache cannot be read.
             }
 
-            Bitmap cover = ReadCatalogThumbnail(game.Thumbnail);
-            if (cover == null)
-            {
-                try
-                {
-                    cover = ReadCatalogThumbnail(ReadGameCover(DownloadGamePage(game.Id + ".htm")));
-                }
-                catch (Exception)
-                {
-                    return null;
-                }
-            }
-            if (cover == null)
-                return null;
+            bool isIcon;
+            Bitmap cover = ReadGameThumbnail(game, out isIcon);
+            // Retry the icon on the next launch if only a screenshot was available.
+            if (!isIcon)
+                return cover;
 
             try
             {
@@ -1305,29 +1393,107 @@ namespace MiniGameWindow
             return cover;
         }
 
-        private static Bitmap ReadCatalogThumbnail(string address)
+        private static Bitmap ReadGameThumbnail(GameEntry game, out bool isIcon)
+        {
+            using (var listed = Read4399Image(game.Thumbnail))
+            {
+                Bitmap icon = CreateGameIconThumbnail(listed);
+                isIcon = icon != null;
+                if (isIcon)
+                    return icon;
+
+                string details;
+                try
+                {
+                    details = DownloadGamePage(game.Id + ".htm");
+                }
+                catch (Exception)
+                {
+                    return ResizeGameTileImage(listed, 44);
+                }
+
+                var tried = new HashSet<string>(StringComparer.Ordinal) { game.Thumbnail };
+                Bitmap coverPreview = null;
+                try
+                {
+                    foreach (string address in ReadGameCoverAddresses(details).Where(tried.Add).Take(3))
+                    {
+                        using (var cover = Read4399Image(address))
+                        {
+                            icon = CreateGameIconThumbnail(cover);
+                            if (icon != null)
+                            {
+                                isIcon = true;
+                                return icon;
+                            }
+                            if (coverPreview == null)
+                                coverPreview = ResizeGameTileImage(cover, 44);
+                        }
+                    }
+
+                    foreach (string address in ReadGameScreenshotAddresses(details).Where(tried.Add).Take(3))
+                    {
+                        using (var screenshot = Read4399Image(address))
+                        {
+                            Bitmap preview = ResizeGameTileImage(screenshot, 44);
+                            if (preview != null)
+                                return preview;
+                        }
+                    }
+
+                    Bitmap fallback = coverPreview ?? ResizeGameTileImage(listed, 44);
+                    coverPreview = null;
+                    return fallback;
+                }
+                finally
+                {
+                    if (coverPreview != null)
+                        coverPreview.Dispose();
+                }
+            }
+        }
+
+        private static Bitmap Read4399Image(string address)
         {
             if (address == null)
                 return null;
 
             try
             {
-                string charset;
-                byte[] bytes = Download4399Resource(address, 256 * 1024, out charset);
+                byte[] bytes = Download4399Resource(address, 1024 * 1024, isImage: true);
                 using (var data = new MemoryStream(bytes))
                 using (var image = Image.FromStream(data, false, true))
                 {
-                    if (image.Width > 512 || image.Height > 512)
-                        return null;
-                    double scale = Math.Min(44.0 / image.Width, 32.0 / image.Height);
-                    return new Bitmap(image, Math.Max(1, (int)(image.Width * scale)),
-                        Math.Max(1, (int)(image.Height * scale)));
+                    return image.Width <= 2048 && image.Height <= 2048 ? new Bitmap(image) : null;
                 }
             }
             catch (Exception)
             {
                 return null;
             }
+        }
+
+        private static Bitmap CreateGameIconThumbnail(Image image)
+        {
+            if (image == null)
+                return null;
+
+            int longSide = Math.Max(image.Width, image.Height);
+            int shortSide = Math.Min(image.Width, image.Height);
+            // Keep standard 4:3 catalog artwork and reserve wider previews as a fallback.
+            if (longSide > 512 || longSide * 3 > shortSide * 4)
+                return null;
+
+            return ResizeGameTileImage(image, GameIconSize);
+        }
+
+        private static Bitmap ResizeGameTileImage(Image image, int maxWidth)
+        {
+            if (image == null)
+                return null;
+            double scale = Math.Min(1.0, Math.Min((double)maxWidth / image.Width, (double)GameIconSize / image.Height));
+            return new Bitmap(image, Math.Max(1, (int)(image.Width * scale)),
+                Math.Max(1, (int)(image.Height * scale)));
         }
 
         private static GameEntry Read4399Game(string page)
@@ -1342,7 +1508,8 @@ namespace MiniGameWindow
         private static GameEntry Read4399Game(string page, string catalogTitle, string catalogCover, out bool supported)
         {
             string html = DownloadGamePage(page);
-            string cover = catalogCover ?? ReadGameCover(html);
+            string title = ReadGameTitle(html);
+            string cover = catalogCover ?? ReadGameCoverAddresses(html).FirstOrDefault();
             string flashAsset;
             supported = TryReadGamePlayer(html, out flashAsset);
             if (!supported && page.IndexOf('_') < 0)
@@ -1362,7 +1529,9 @@ namespace MiniGameWindow
 
                     page = playPage;
                     html = playerHtml;
-                    cover = cover ?? ReadGameCover(playerHtml);
+                    if (title.Length == 0)
+                        title = ReadGameTitle(playerHtml);
+                    cover = cover ?? ReadGameCoverAddresses(playerHtml).FirstOrDefault();
                     supported = true;
                     break;
                 }
@@ -1374,9 +1543,9 @@ namespace MiniGameWindow
                 !Regex.IsMatch(html, @"<a\b[^>]*\bhref\s*=\s*['""][^'""<>]*/flash/", RegexOptions.IgnoreCase)))
                 throw new InvalidDataException("未能确认 4399 游戏页面。");
 
-            string title = String.IsNullOrWhiteSpace(catalogTitle)
-                ? Regex.Replace(pageTitle.Split('_')[0], @"\s+", " ").Trim() : catalogTitle;
-            if (title.Length == 0 || title.Length > 120)
+            if (title.Length == 0)
+                title = NormalizeGameTitle(catalogTitle);
+            if (title.Length == 0)
                 throw new InvalidDataException("未能读取游戏名称。");
 
             return new GameEntry(title, page, thumbnail: cover, flashAsset: flashAsset);
@@ -1515,122 +1684,70 @@ namespace MiniGameWindow
 
         private static string Download4399Document(string address)
         {
-            string charset;
-            byte[] bytes = Download4399Resource(address, MaxGamePageBytes, out charset);
-            string header = Encoding.ASCII.GetString(bytes, 0, Math.Min(bytes.Length, 8192));
-            bool utf8 = String.Equals(charset, "utf-8", StringComparison.OrdinalIgnoreCase) ||
-                Regex.IsMatch(header, @"charset\s*=\s*['""]?utf-?8\b", RegexOptions.IgnoreCase);
-            var encoding = utf8 ? Encoding.UTF8 : Encoding.GetEncoding(936);
-            using (var reader = new StreamReader(new MemoryStream(bytes), encoding, true))
-                return reader.ReadToEnd();
+            return Decode4399Document(Download4399Resource(address, MaxGamePageBytes));
         }
 
-        private static byte[] Download4399Resource(string address, int maxBytes, out string charset)
+        private static string Decode4399Document(byte[] bytes)
         {
-            var request = (HttpWebRequest)WebRequest.Create(address);
-            request.AllowAutoRedirect = false;
-            request.Timeout = 8000;
-            request.ReadWriteTimeout = 8000;
-            request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
-            using (var response = (HttpWebResponse)request.GetResponse())
+            try
             {
-                if (response.StatusCode != HttpStatusCode.OK)
-                    throw new WebException("Expected a response from 4399.");
-                charset = response.CharacterSet;
+                // Some pages declare a different charset from the encoding of their content.
+                string text = new UTF8Encoding(false, true).GetString(bytes);
+                return text.Length > 0 && text[0] == '\uFEFF' ? text.Substring(1) : text;
+            }
+            catch (DecoderFallbackException)
+            {
+                var gb18030 = Encoding.GetEncoding(54936, EncoderFallback.ExceptionFallback, DecoderFallback.ExceptionFallback);
+                using (var reader = new StreamReader(new MemoryStream(bytes), gb18030, true))
+                    return reader.ReadToEnd();
+            }
+        }
 
-                using (var stream = response.GetResponseStream())
-                using (var content = new MemoryStream())
+        private static byte[] Download4399Resource(string address, int maxBytes, bool isImage = false)
+        {
+            for (int redirects = 0; ; redirects++)
+            {
+                var request = (HttpWebRequest)WebRequest.Create(address);
+                request.AllowAutoRedirect = false;
+                request.Timeout = 8000;
+                request.ReadWriteTimeout = 8000;
+                request.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+                using (var response = (HttpWebResponse)request.GetResponse())
                 {
-                    var buffer = new byte[8192];
-                    int read;
-                    while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+                    int status = (int)response.StatusCode;
+                    if (isImage && redirects < 2 &&
+                        (status == 301 || status == 302 || status == 303 || status == 307 || status == 308))
                     {
-                        if (content.Length + read > maxBytes)
-                            throw new InvalidDataException("这个网页超出了可导入的大小。");
-                        content.Write(buffer, 0, read);
+                        Uri target;
+                        if (!Uri.TryCreate(request.RequestUri, response.Headers[HttpResponseHeader.Location], out target))
+                            throw new WebException("The 4399 image redirect is invalid.");
+
+                        string next = NormalizeCoverAddress(target.AbsoluteUri);
+                        if (next == null)
+                            throw new WebException("The 4399 image redirected outside its image servers.");
+                        address = next;
+                        continue;
                     }
 
-                    return content.ToArray();
+                    if (response.StatusCode != HttpStatusCode.OK)
+                        throw new WebException("Expected a response from 4399.");
+
+                    using (var stream = response.GetResponseStream())
+                    using (var content = new MemoryStream())
+                    {
+                        var buffer = new byte[8192];
+                        int read;
+                        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+                        {
+                            if (content.Length + read > maxBytes)
+                                throw new InvalidDataException("这个网页超出了可导入的大小。");
+                            content.Write(buffer, 0, read);
+                        }
+
+                        return content.ToArray();
+                    }
                 }
             }
-        }
-
-        private static Bitmap CreateSproutIcon(Color background, Color accent)
-        {
-            var icon = new Bitmap(GameIconSize, GameIconSize);
-            using (var graphics = Graphics.FromImage(icon))
-            using (var circle = new SolidBrush(background))
-            using (var lightLeaf = new SolidBrush(Color.FromArgb(175, accent)))
-            using (var darkLeaf = new SolidBrush(accent))
-            using (var stem = new Pen(darkLeaf, 2.7F))
-            using (var left = new GraphicsPath())
-            using (var right = new GraphicsPath())
-            {
-                graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                graphics.ScaleTransform((float)GameIconSize / IconDrawingSize, (float)GameIconSize / IconDrawingSize);
-                graphics.FillEllipse(circle, 2, 2, 58, 58);
-                stem.StartCap = LineCap.Round;
-                graphics.DrawBezier(stem, 30, 48, 31, 37, 36, 32, 40, 27);
-                left.AddBezier(33, 39, 21, 41, 17, 33, 16, 26);
-                left.AddBezier(16, 26, 26, 25, 32, 29, 33, 39);
-                left.CloseFigure();
-                right.AddBezier(34, 35, 33, 24, 39, 19, 48, 18);
-                right.AddBezier(48, 18, 50, 28, 43, 34, 34, 35);
-                right.CloseFigure();
-                graphics.FillPath(lightLeaf, left);
-                graphics.FillPath(darkLeaf, right);
-            }
-            return icon;
-        }
-
-        private static Bitmap CreateTowerIcon(Color background, Color accent)
-        {
-            var icon = new Bitmap(GameIconSize, GameIconSize);
-            using (var graphics = Graphics.FromImage(icon))
-            using (var circle = new SolidBrush(background))
-            using (var stone = new SolidBrush(accent))
-            using (var doorway = new SolidBrush(Color.FromArgb(91, 62, 39)))
-            {
-                graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                graphics.ScaleTransform((float)GameIconSize / IconDrawingSize, (float)GameIconSize / IconDrawingSize);
-                graphics.FillEllipse(circle, 2, 2, 58, 58);
-                graphics.FillRectangle(stone, 21, 24, 20, 22);
-                graphics.FillRectangle(stone, 17, 23, 28, 6);
-                graphics.FillRectangle(stone, 17, 17, 7, 8);
-                graphics.FillRectangle(stone, 28, 17, 6, 8);
-                graphics.FillRectangle(stone, 38, 17, 7, 8);
-                graphics.FillRectangle(stone, 17, 44, 28, 5);
-                graphics.FillEllipse(doorway, 27, 35, 8, 9);
-                graphics.FillRectangle(doorway, 27, 39, 8, 10);
-            }
-            return icon;
-        }
-
-        private static Bitmap CreateCastleIcon()
-        {
-            var icon = new Bitmap(GameIconSize, GameIconSize);
-            using (var graphics = Graphics.FromImage(icon))
-            using (var circle = new SolidBrush(Color.FromArgb(232, 227, 249)))
-            using (var shield = new SolidBrush(Color.FromArgb(86, 68, 131)))
-            using (var gate = new SolidBrush(Color.FromArgb(249, 228, 171)))
-            {
-                graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                graphics.ScaleTransform((float)GameIconSize / IconDrawingSize, (float)GameIconSize / IconDrawingSize);
-                graphics.FillEllipse(circle, 2, 2, 58, 58);
-                graphics.FillPolygon(shield, new[]
-                {
-                    new Point(16, 18), new Point(31, 13), new Point(46, 18),
-                    new Point(46, 32), new Point(41, 41), new Point(31, 48),
-                    new Point(21, 41), new Point(16, 32)
-                });
-                graphics.FillRectangle(gate, 22, 25, 18, 11);
-                graphics.FillRectangle(gate, 22, 21, 4, 5);
-                graphics.FillRectangle(gate, 29, 21, 4, 5);
-                graphics.FillRectangle(gate, 36, 21, 4, 5);
-                graphics.FillEllipse(shield, 29, 30, 4, 5);
-                graphics.FillRectangle(shield, 29, 32, 4, 5);
-            }
-            return icon;
         }
 
         private async void OpenPage(Button button, string pageAddress)

@@ -1,16 +1,16 @@
-using System;
-using System.Diagnostics;
-using System.Drawing;
-using System.IO;
-using System.Net.Http;
-using System.Runtime.InteropServices;
-using System.Security.Cryptography.X509Certificates;
-using System.Threading.Tasks;
-using System.Windows.Forms;
-using Microsoft.Web.WebView2.Core;
-
 namespace MiniGameWindow
 {
+    using System;
+    using System.Diagnostics;
+    using System.Drawing;
+    using System.IO;
+    using System.Net.Http;
+    using System.Runtime.InteropServices;
+    using System.Security.Cryptography.X509Certificates;
+    using System.Threading.Tasks;
+    using System.Windows.Forms;
+    using Microsoft.Web.WebView2.Core;
+
     internal static class WebViewRuntime
     {
         private const string BootstrapperUrl = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
