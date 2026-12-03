@@ -25,9 +25,11 @@ try {
     $shortcutSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'WindowShortcuts.cs'), $gbk)
     $douyinSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'DouyinView.cs'), $gbk)
     $captionSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'WindowCaptionBar.cs'), $gbk)
+    $surfaceSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'WindowSurface.cs'), $gbk)
+    $resizeSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'WindowResize.cs'), $gbk)
     $runtimeSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'WebViewRuntime.cs'), $gbk)
     $references = @('System.dll', 'System.Core.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Net.Http.dll', $coreAssembly, $formsAssembly)
-    $sources = @($windowSource, $shortcutSource, $douyinSource, $captionSource, $runtimeSource) -join [Environment]::NewLine
+    $sources = @($windowSource, $shortcutSource, $douyinSource, $captionSource, $resizeSource, $surfaceSource, $runtimeSource) -join [Environment]::NewLine
     Add-Type -TypeDefinition $sources -Language CSharp -ReferencedAssemblies $references -IgnoreWarnings
     [MiniGameWindow.GameWindow]::Run($PSScriptRoot)
 }

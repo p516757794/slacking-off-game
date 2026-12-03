@@ -4,8 +4,6 @@ namespace MiniGameWindow
     using System.Runtime.InteropServices;
     using System.Windows.Forms;
 
-    internal enum WindowShortcut { None, Collapse, Expand }
-
     internal sealed class WindowShortcuts : IDisposable
     {
         internal const int InputMessage = 0x00FF;
@@ -20,87 +18,80 @@ namespace MiniGameWindow
         private static readonly uint HeaderSize = (uint)Marshal.SizeOf(typeof(RawInputHeader));
         private static readonly uint KeyboardInputSize = (uint)Marshal.SizeOf(typeof(RawKeyboardInput));
 
-        private int ctrlKeys;
-        private int altKeys;
-        private bool collapseArmed;
-        private bool expandArmed;
+        private int held;
+        private bool armed;
+        internal Keys Binding { get; set; }
         internal bool IsRegistered { get; private set; }
 
-        internal WindowShortcuts(IntPtr window)
+        internal WindowShortcuts(IntPtr window, Keys binding)
         {
+            Binding = binding;
             IsRegistered = RegisterKeyboard(InputSink, window);
         }
 
-        internal void CancelCollapse()
-        {
-            collapseArmed = false;
-        }
-
-        internal WindowShortcut Read(IntPtr input, bool minimized, bool foreground)
+        internal bool ReadToggle(IntPtr input)
         {
             RawKeyboardInput data;
             uint size = KeyboardInputSize;
             if (GetRawInputData(input, ReadInput, out data, ref size, HeaderSize) != KeyboardInputSize ||
                 data.Header.Type != KeyboardInput || data.Keyboard.VirtualKey == 0xFF)
-                return WindowShortcut.None;
+                return false;
 
-            Keys key = (Keys)data.Keyboard.VirtualKey;
-            bool isCtrl = key == Keys.ControlKey || key == Keys.LControlKey || key == Keys.RControlKey;
-            bool isAlt = key == Keys.Menu || key == Keys.LMenu || key == Keys.RMenu;
+            int bit = KeyBit((Keys)data.Keyboard.VirtualKey, data.Keyboard.MakeCode, data.Keyboard.Flags);
             bool released = (data.Keyboard.Flags & KeyReleased) != 0;
-
-            if (!isCtrl && !isAlt)
+            if (bit == 0)
             {
                 if (!released)
-                {
-                    collapseArmed = false;
-                    expandArmed = false;
-                }
-                return WindowShortcut.None;
+                    armed = false;
+                return false;
             }
 
-            bool hadCtrl = ctrlKeys != 0;
-            bool hadChord = hadCtrl && altKeys != 0;
-            bool rightSide = key == Keys.RControlKey || key == Keys.RMenu ||
-                (data.Keyboard.Flags & ExtendedKey) != 0;
-            int side = rightSide ? 2 : 1;
+            Keys before = Chord(held);
+            held = released ? held & ~bit : held | bit;
+            Keys after = Chord(held);
+            if (before == after)
+                return false;
 
-            if (isCtrl)
-                ctrlKeys = released ? ctrlKeys & ~side : ctrlKeys | side;
-            else
-                altKeys = released ? altKeys & ~side : altKeys | side;
-
-            bool hasCtrl = ctrlKeys != 0;
-            bool hasChord = hasCtrl && altKeys != 0;
-            if (!released && !hadCtrl && isCtrl)
-                collapseArmed = !minimized && foreground && !hasChord && !OtherModifierDown();
-            if (hasChord)
-                collapseArmed = false;
-            if (!hadChord && hasChord)
-                expandArmed = minimized && !OtherModifierDown();
-
-            if (hadChord && !hasChord)
-            {
-                bool expand = expandArmed && minimized;
-                expandArmed = false;
-                if (expand)
-                    return WindowShortcut.Expand;
-            }
-            if (hadCtrl && !hasCtrl)
-            {
-                bool collapse = collapseArmed && !minimized && foreground;
-                collapseArmed = false;
-                if (collapse)
-                    return WindowShortcut.Collapse;
-            }
-            return WindowShortcut.None;
+            bool toggle = released && before == Binding && armed;
+            armed = !released && after == Binding && !AnotherKeyHeld();
+            return toggle;
         }
 
-        private static bool OtherModifierDown()
+        private static int KeyBit(Keys key, ushort scanCode, ushort flags)
         {
-            return GetAsyncKeyState((int)Keys.ShiftKey) < 0 ||
-                GetAsyncKeyState((int)Keys.LWin) < 0 ||
-                GetAsyncKeyState((int)Keys.RWin) < 0;
+            switch (key)
+            {
+                case Keys.ControlKey: return (flags & ExtendedKey) == 0 ? 1 : 2;
+                case Keys.LControlKey: return 1;
+                case Keys.RControlKey: return 2;
+                case Keys.ShiftKey: return scanCode == 0x36 ? 8 : 4;
+                case Keys.LShiftKey: return 4;
+                case Keys.RShiftKey: return 8;
+                case Keys.Menu: return (flags & ExtendedKey) == 0 ? 16 : 32;
+                case Keys.LMenu: return 16;
+                case Keys.RMenu: return 32;
+                case Keys.F9: return 64;
+                default: return 0;
+            }
+        }
+
+        private static Keys Chord(int bits)
+        {
+            Keys keys = Keys.None;
+            if ((bits & 3) != 0) keys |= Keys.Control;
+            if ((bits & 12) != 0) keys |= Keys.Shift;
+            if ((bits & 48) != 0) keys |= Keys.Alt;
+            if ((bits & 64) != 0) keys |= Keys.F9;
+            return keys;
+        }
+
+        private static bool AnotherKeyHeld()
+        {
+            // Read only the down flag when arming a chord, without consuming keyboard input.
+            for (int key = (int)Keys.Back; key < 255; key++)
+                if (KeyBit((Keys)key, 0, 0) == 0 && GetAsyncKeyState(key) < 0)
+                    return true;
+            return false;
         }
 
         private static bool RegisterKeyboard(uint flags, IntPtr window)

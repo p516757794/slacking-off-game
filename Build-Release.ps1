@@ -1,6 +1,6 @@
 param(
     [ValidatePattern('^v[0-9]+\.[0-9]+\.[0-9]+$')]
-    [string]$Version = 'v0.1.1'
+    [string]$Version = 'v0.1.2'
 )
 
 Set-StrictMode -Version Latest
@@ -17,7 +17,7 @@ $dist = Join-Path $PSScriptRoot 'dist'
 $package = Join-Path $dist "MiniGameWindow-$Version-win-x64"
 [void][IO.Directory]::CreateDirectory($package)
 
-$sourceFiles = @('Program.cs', 'GameWindow.cs', 'WindowCaptionBar.cs',
+$sourceFiles = @('Program.cs', 'GameWindow.cs', 'WindowCaptionBar.cs', 'WindowResize.cs', 'WindowSurface.cs',
     'WindowShortcuts.cs', 'DouyinView.cs', 'WebViewRuntime.cs') |
     ForEach-Object { Join-Path $PSScriptRoot $_ }
 $core = Join-Path $lib 'Microsoft.Web.WebView2.Core.dll'

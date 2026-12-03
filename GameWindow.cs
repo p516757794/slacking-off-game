@@ -46,7 +46,10 @@ namespace MiniGameWindow
         private const int FirstSizingHit = 10;
         private const int LastSizingHit = 18;
         private const int NonClientDoubleClickMessage = 0x00A3;
-        private const int RestoreWindow = 9;
+        private static readonly Keys[] ShortcutChoices = {
+            Keys.Control | Keys.Shift, Keys.Control | Keys.Alt, Keys.Control | Keys.Shift | Keys.F9
+        };
+        private static readonly string[] ShortcutNames = { "Ctrl+Shift", "Ctrl+Alt", "Ctrl+Shift+F9" };
         private const int WindowCaptionStyle = 0x00C00000;
         private const int WindowSizingFrameStyle = 0x00040000;
         private const int WindowMinimizeStyle = 0x00020000;
@@ -101,11 +104,36 @@ namespace MiniGameWindow
         private readonly string flashGameScriptPath;
         private readonly string gameAdScriptPath;
         private readonly string loginViewScriptPath;
-        private readonly TableLayoutPanel library;
+        private readonly Panel library;
+        private readonly Panel contentHost;
+        private readonly Panel chromeHost;
         private readonly Panel player;
         private readonly DouyinView douyin;
         private readonly WindowCaptionBar captionBar;
         private readonly ContextMenuStrip opacityMenu;
+        private readonly ToolStripMenuItem watchOnlyItem;
+        private readonly WatchOnlyHandle watchHandle;
+        private readonly WindowCaptionBar.GloveWindow dragGlove;
+        private readonly WindowCaptionBar.CornerClose cornerClose;
+        private readonly ResizeFrame resizeFrame;
+        private readonly ToolStripMenuItem portraitItem;
+        private readonly ToolStripMenuItem singleCardItem;
+        private Rectangle? beforeSingleCard;
+        private FormWindowState beforeSingleState;
+        private Size beforeSingleMinimum;
+        private Padding beforeSinglePadding;
+        private bool SingleCard { get { return beforeSingleCard.HasValue; } }
+        private readonly WindowSurface surface;
+        private bool portraitPreferred = true;
+        private string startupView;
+        private Rectangle? startupViewBounds;
+        private Rectangle? beforePortrait;
+        private FormWindowState beforePortraitState;
+        private bool watchOnly;
+        private IntPtr previousWorkWindow;
+        private const int ExTransparent = 0x20;
+        private const int ExLayered = 0x80000;
+        private const int ExNoActivate = 0x08000000;
         private readonly Label pageStatus;
         private readonly Label homeStatus;
         private readonly Button loginButton;
@@ -124,6 +152,23 @@ namespace MiniGameWindow
         private WebView2 browser;
         private bool loginOpenedManually;
         private WindowShortcuts shortcuts;
+        private Keys shortcutBinding = ShortcutChoices[0];
+        private readonly NotifyIcon tray;
+        private readonly System.Windows.Forms.Timer chromeTimer;
+        private readonly Panel libraryBar;
+        private const int RevealDelayMs = 167;
+        private const int HideDelayMs = 450;
+        private readonly System.Diagnostics.Stopwatch chromeDelay = new System.Diagnostics.Stopwatch();
+        private Point dwellOrigin;
+        private readonly string preferencesPath;
+        private readonly List<IntPtr> hiddenDialogs = new List<IntPtr>();
+        private bool hiddenToTray;
+        private bool muted = true;
+        private bool compact = true;
+        private bool chromeShown;
+        private bool gamePageOpen;
+        private bool gameSurfaceReady;
+        private bool playbackWasHidden;
         private bool openingPage;
         private bool showingDouyin;
         private bool resumeGamePlayer;
@@ -137,7 +182,7 @@ namespace MiniGameWindow
                 {
                     if (!singleInstance.WaitOne(0))
                     {
-                        MessageBox.Show("游戏小窗已打开。可以从任务栏恢复窗口。", "游戏小窗");
+                        MessageBox.Show("游戏小窗已打开。可以用全局快捷键或托盘图标恢复窗口。", "游戏小窗");
                         return;
                     }
                 }
@@ -180,18 +225,15 @@ namespace MiniGameWindow
             AutoScaleMode = AutoScaleMode.Dpi;
             BackColor = Color.FromArgb(241, 244, 238);
             Opacity = 0.50;
+            preferencesPath = Path.Combine(appData, "WindowSettings.txt");
+            LoadWindowPreferences();
+            Padding = new Padding(1);
 
-            library = new TableLayoutPanel
-            {
-                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = BackColor
-            };
-            library.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            library.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
-            library.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            library = new Panel { Dock = DockStyle.Fill, BackColor = BackColor };
 
-            var libraryBar = new Panel
+            libraryBar = new Panel
             {
-                Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(8, 2, 8, 2),
+                Dock = DockStyle.Bottom, Height = 30, Margin = Padding.Empty, Padding = new Padding(8, 2, 8, 2),
                 BackColor = WindowCaptionBar.ToolbarBackground
             };
             loginButton = WindowCaptionBar.CreateToolbarButton("登录4399", libraryBar.BackColor);
@@ -219,7 +261,6 @@ namespace MiniGameWindow
             libraryBar.Controls.Add(clearButton);
             libraryBar.Controls.Add(importButton);
             libraryBar.Controls.Add(loginButton);
-            library.Controls.Add(libraryBar, 0, 0);
 
             tiles = new FlowLayoutPanel
             {
@@ -319,7 +360,7 @@ namespace MiniGameWindow
             foreach (var game in games.OrderByDescending(entry => entry.IsPinned))
                 tiles.Controls.Add(CreateLibraryTile(game));
             selectedHomeButton = tiles.Controls.OfType<Button>().FirstOrDefault();
-            library.Controls.Add(tiles, 0, 1);
+            library.Controls.Add(tiles);
 
             player = new Panel
             {
@@ -332,9 +373,9 @@ namespace MiniGameWindow
                 ForeColor = Color.White, Visible = false
             };
             player.Controls.Add(pageStatus);
-            var content = new Panel { Dock = DockStyle.Fill };
-            content.Controls.Add(player);
-            content.Controls.Add(library);
+            contentHost = new Panel { Dock = DockStyle.Fill };
+            contentHost.Controls.Add(player);
+            contentHost.Controls.Add(library);
 
             douyin = new DouyinView(Path.Combine(appData, "DouyinWebView2"), Path.Combine(folder, "ShowDouyin.js"))
             {
@@ -345,7 +386,7 @@ namespace MiniGameWindow
                 if (showingDouyin)
                     UpdateWindowCaption();
             };
-            content.Controls.Add(douyin);
+            contentHost.Controls.Add(douyin);
 
             int initialOpacity = (int)Math.Round(Opacity * 100);
             opacityMenu = new ContextMenuStrip();
@@ -355,11 +396,96 @@ namespace MiniGameWindow
                 item.Click += delegate { SetWindowOpacity((int)item.Tag); };
                 opacityMenu.Items.Add(item);
             }
-            Disposed += delegate { opacityMenu.Dispose(); };
+            opacityMenu.Items.Add(new ToolStripSeparator());
+            var muteItem = new ToolStripMenuItem("静音") { Checked = muted, CheckOnClick = true };
+            muteItem.CheckedChanged += delegate { muted = muteItem.Checked; ApplyAudio(); };
+            var compactItem = new ToolStripMenuItem("极简模式") { Checked = compact, CheckOnClick = true };
+            compactItem.CheckedChanged += delegate { compact = compactItem.Checked; ApplyChromeMode(); SaveWindowPreferences(); };
+            opacityMenu.Items.Add(muteItem);
+            opacityMenu.Items.Add(compactItem);
+            watchOnlyItem = new ToolStripMenuItem("只看模式（鼠标穿透）");
+            watchOnlyItem.Click += delegate
+            {
+                // Finish dismissing the menu before handing focus back to the document.
+                BeginInvoke(new Action(delegate
+                {
+                    if (showingDouyin && !PlaybackHidden && !IsDisposed)
+                        SetWatchOnly(true);
+                }));
+            };
+            portraitItem = new ToolStripMenuItem("抖音竖屏（单列）") { Checked = portraitPreferred };
+            portraitItem.Click += delegate
+            {
+                if (!showingDouyin) return;
+                portraitPreferred = !portraitPreferred;
+                portraitItem.Checked = portraitPreferred;
+                SetPortraitLayout(portraitPreferred);
+                SaveWindowPreferences();
+            };
+            singleCardItem = new ToolStripMenuItem("抖音单卡小窗");
+            singleCardItem.Click += delegate
+            {
+                if (!showingDouyin) SwitchWindow();
+                SetSingleCard(!SingleCard);
+            };
+            opacityMenu.Items.Add(singleCardItem);
+            opacityMenu.Items.Add(portraitItem);
+            opacityMenu.Items.Add(watchOnlyItem);
+            watchHandle = new WatchOnlyHandle(Font, delegate
+            {
+                SetWatchOnly(false);
+                Activate();
+            });
+            dragGlove = new WindowCaptionBar.GloveWindow(this, SaveWindowPreferences);
+            cornerClose = new WindowCaptionBar.CornerClose(this);
+            LocationChanged += delegate { PositionWatchHandle(); };
+            var bindings = new ToolStripMenuItem("收起和恢复快捷键");
+            for (int i = 0; i < ShortcutChoices.Length; i++)
+            {
+                Keys binding = ShortcutChoices[i];
+                var choice = new ToolStripMenuItem(ShortcutNames[i]) { Checked = binding == shortcutBinding };
+                choice.Click += delegate
+                {
+                    shortcutBinding = binding;
+                    if (shortcuts != null) shortcuts.Binding = binding;
+                    foreach (ToolStripMenuItem other in bindings.DropDownItems)
+                        other.Checked = other == choice;
+                    SaveWindowPreferences();
+                };
+                bindings.DropDownItems.Add(choice);
+            }
+            opacityMenu.Items.Add(bindings);
+            tray = new NotifyIcon { Text = "游戏小窗 · 点击恢复", Icon = SystemIcons.Application };
+            tray.MouseClick += delegate(object sender, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Left) RestoreFromTray();
+            };
+            chromeTimer = new System.Windows.Forms.Timer { Interval = 15 };
+            chromeTimer.Tick += delegate { UpdateChrome(); };
+            ResizeEnd += delegate { SaveWindowPreferences(); };
+            FormClosing += delegate { SaveWindowPreferences(); };
+            Disposed += delegate { watchHandle.Dispose(); dragGlove.Dispose(); cornerClose.Dispose(); if (resizeFrame != null) resizeFrame.Dispose(); chromeTimer.Dispose(); tray.Dispose(); opacityMenu.Dispose(); };
             captionBar = new WindowCaptionBar(this, GoBack, SwitchWindow,
                 SetWindowOpacity, position => opacityMenu.Show(position), initialOpacity);
-            Controls.Add(content);
-            Controls.Add(captionBar);
+            chromeHost = new Panel
+            {
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                Width = ClientSize.Width, Visible = false, TabStop = false,
+                BackColor = WindowCaptionBar.ToolbarBackground
+            };
+            douyin.Toolbar.Dock = DockStyle.Bottom;
+            chromeHost.Controls.Add(libraryBar);
+            chromeHost.Controls.Add(douyin.Toolbar);
+            chromeHost.Controls.Add(captionBar);
+            Controls.Add(contentHost);
+            Controls.Add(chromeHost);
+            chromeHost.BringToFront();
+            resizeFrame = new ResizeFrame(this, watchHandle, point => opacityMenu.Show(point));
+            surface = new WindowSurface(this, resizeFrame, chromeHost, captionBar, delegate { return watchOnly; }, tiles);
+            dragGlove.MouseUp += delegate(object sender, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Right) opacityMenu.Show(Cursor.Position);
+            };
             UpdateWindowCaption();
         }
 
@@ -545,19 +671,19 @@ namespace MiniGameWindow
 
         private void ShowImportDialog()
         {
-            using (var dialog = new Form
+            using (var dialog = new ResizeDialog
             {
                 Text = "导入4399游戏", ClientSize = new Size(432, 360), MinimumSize = new Size(345, 275),
                 AutoScaleMode = AutoScaleMode.Dpi, StartPosition = FormStartPosition.CenterParent,
                 MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false, BackColor = BackColor,
-                Opacity = this.Opacity
+                Padding = new Padding(8), Opacity = this.Opacity
             })
             using (var cardTips = new ToolTip())
             using (var checks = new CancellationTokenSource())
             {
                 var layout = new TableLayoutPanel
                 {
-                    Dock = DockStyle.Fill, Padding = new Padding(8), ColumnCount = 1, RowCount = 4
+                    Dock = DockStyle.Fill, Padding = Padding.Empty, ColumnCount = 1, RowCount = 4
                 };
                 layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
                 layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
@@ -608,6 +734,7 @@ namespace MiniGameWindow
                 layout.Controls.Add(grid, 0, 2);
                 layout.Controls.Add(footer, 0, 3);
                 dialog.Controls.Add(layout);
+                dialog.AttachGlove(grid);
 
                 var cards = new Dictionary<string, CatalogCard>();
                 var thumbnailSlots = new SemaphoreSlim(4);
@@ -909,10 +1036,10 @@ namespace MiniGameWindow
 
         private bool ShowLinkImportDialog(Form owner)
         {
-            using (var dialog = new Form
+            using (var dialog = new ResizeDialog
             {
                 Text = "导入4399游戏", ClientSize = new Size(378, 128), AutoScaleMode = AutoScaleMode.Dpi,
-                StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
+                StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.Sizable,
                 MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false, Opacity = owner.Opacity
             })
             {
@@ -921,7 +1048,9 @@ namespace MiniGameWindow
                     Text = "粘贴 4399 小游戏的详情页或播放页网址", AutoSize = true,
                     Location = new Point(12, 16)
                 };
-                var addressBox = new TextBox { MaxLength = 2048, Bounds = new Rectangle(12, 43, 354, 24) };
+                dialog.MinimumSize = new Size(dialog.Width - 64, dialog.Height);
+                var addressBox = new TextBox { MaxLength = 2048, Bounds = new Rectangle(12, 43, 354, 24),
+                    Anchor = AnchorStyles.Left | AnchorStyles.Top | AnchorStyles.Right };
                 var confirm = new Button { Text = "导入", Bounds = new Rectangle(206, 84, 76, 29) };
                 var cancel = new Button
                 {
@@ -930,6 +1059,8 @@ namespace MiniGameWindow
                 dialog.AcceptButton = confirm;
                 dialog.CancelButton = cancel;
                 dialog.Controls.AddRange(new Control[] { instruction, addressBox, confirm, cancel });
+                confirm.Anchor = cancel.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
+                dialog.AttachGlove();
                 confirm.Click += async delegate
                 {
                     string link = addressBox.Text.Trim();
@@ -1756,10 +1887,12 @@ namespace MiniGameWindow
             homeStatus.Text = String.Empty;
             selectedHomeButton = button;
             requestedPageAddress = pageAddress;
+            gamePageOpen = true;
             if (loadedPageAddress != pageAddress)
                 ShowPageLoading(pageAddress);
             library.Hide();
             player.Show();
+            ApplyAudio();
             UpdateWindowCaption();
             if (openingPage)
                 return;
@@ -1781,6 +1914,7 @@ namespace MiniGameWindow
                         return;
 
                     var core = browser.CoreWebView2;
+                    ApplyAudio();
                     core.Settings.IsWebMessageEnabled = false;
                     core.Settings.AreDefaultContextMenusEnabled = false;
                     if (File.Exists(gameAdScriptPath))
@@ -1817,7 +1951,7 @@ namespace MiniGameWindow
                     };
                 }
 
-                if (!player.Visible || requestedPageAddress == null)
+                if (!gamePageOpen || showingDouyin || requestedPageAddress == null)
                     return;
 
                 if (loadedPageAddress != requestedPageAddress)
@@ -1841,11 +1975,16 @@ namespace MiniGameWindow
                 loadedPageAddress = null;
                 loadedFlashAsset = null;
                 navigationId = null;
-                if (requestedPageAddress == null || !player.Visible)
+                if (requestedPageAddress == null || !gamePageOpen || showingDouyin)
                     return;
 
-                ShowLibrary();
                 var message = requestedPageAddress == Login4399Address ? "登录页面打开失败。" : "游戏打开失败。";
+                if (PlaybackHidden)
+                {
+                    ShowPageStatus(message);
+                    return;
+                }
+                ShowLibrary();
                 MessageBox.Show(this, message + Environment.NewLine + error.Message,
                     Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
@@ -1959,6 +2098,7 @@ namespace MiniGameWindow
                         return;
 
                     var core = probe.CoreWebView2;
+                    core.IsMuted = true;
                     core.Settings.IsWebMessageEnabled = false;
                     var loaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                     ulong? probeNavigation = null;
@@ -2076,13 +2216,16 @@ namespace MiniGameWindow
             }
 
             pageStatus.Hide();
-            activeBrowser.Show();
+            gameSurfaceReady = true;
+            activeBrowser.Visible = !PlaybackHidden;
+            if (PlaybackHidden) SuspendGame();
             if (player.Visible && WindowState != FormWindowState.Minimized)
                 activeBrowser.Focus();
         }
 
         private void ClearGameBackground()
         {
+            gameSurfaceReady = false;
             requestedPageAddress = null;
             loadedPageAddress = null;
             loadedFlashAsset = null;
@@ -2125,6 +2268,7 @@ namespace MiniGameWindow
 
         private void ShowPageStatus(string message)
         {
+            gameSurfaceReady = false;
             if (browser != null)
                 browser.Hide();
             pageStatus.Text = message;
@@ -2133,6 +2277,8 @@ namespace MiniGameWindow
 
         private void ShowLibrary()
         {
+            gamePageOpen = false;
+            ApplyAudio();
             player.Hide();
             if (showingDouyin)
             {
@@ -2149,8 +2295,11 @@ namespace MiniGameWindow
         {
             if (showingDouyin)
             {
+                SetWatchOnly(false);
+                if (SingleCard) SetSingleCard(false);
                 douyin.DeactivateView();
                 douyin.Hide();
+                SetPortraitLayout(false);
                 showingDouyin = false;
 
                 if (resumeGamePlayer && selectedHomeButton != null && requestedPageAddress != null)
@@ -2160,8 +2309,10 @@ namespace MiniGameWindow
                 return;
             }
 
-            resumeGamePlayer = player.Visible;
+            resumeGamePlayer = gamePageOpen;
             showingDouyin = true;
+            SetPortraitLayout(portraitPreferred);
+            ApplyAudio();
             player.Hide();
             library.Hide();
             douyin.Show();
@@ -2170,9 +2321,83 @@ namespace MiniGameWindow
             douyin.Open();
         }
 
+        private void SetSingleCard(bool enable)
+        {
+            if (enable == SingleCard) return;
+            if (enable)
+            {
+                beforeSingleState = WindowState;
+                Rectangle previous = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+                beforeSingleCard = previous;
+                beforeSingleMinimum = MinimumSize;
+                beforeSinglePadding = Padding;
+                Rectangle work = Screen.FromControl(this).WorkingArea;
+                WindowState = FormWindowState.Normal;
+                Padding = Padding.Empty;
+                using (Graphics graphics = CreateGraphics())
+                    MinimumSize = new Size((int)Math.Round(280 * graphics.DpiX / 96),
+                        (int)Math.Round(160 * graphics.DpiY / 96));
+                Bounds = new Rectangle(Math.Max(work.Left, Math.Min(previous.Right, work.Right) - MinimumSize.Width),
+                    Math.Max(work.Top, Math.Min(previous.Top, work.Bottom - MinimumSize.Height)),
+                    MinimumSize.Width, MinimumSize.Height);
+            }
+            else
+            {
+                Rectangle previous = beforeSingleCard.Value;
+                WindowState = FormWindowState.Normal;
+                beforeSingleCard = null;
+                Padding = beforeSinglePadding;
+                MinimumSize = beforeSingleMinimum;
+                Rectangle work = Screen.FromRectangle(previous).WorkingArea;
+                int w = Math.Min(work.Width, previous.Width), h = Math.Min(work.Height, previous.Height);
+                Bounds = new Rectangle(Math.Max(work.Left, Math.Min(previous.X, work.Right - w)),
+                    Math.Max(work.Top, Math.Min(previous.Y, work.Bottom - h)), w, h);
+                if (beforeSingleState == FormWindowState.Maximized) WindowState = beforeSingleState;
+            }
+
+            ApplyFrameColor();
+            singleCardItem.Checked = enable;
+            douyin.SetSingleCard(enable);
+            ApplyChromeMode();
+            UpdateWindowCaption();
+            Invalidate();
+        }
+
+        private void SetPortraitLayout(bool enable)
+        {
+            douyin.SetPortrait(enable);
+            if (enable == beforePortrait.HasValue) return;
+            if (enable)
+            {
+                beforePortraitState = WindowState;
+                Rectangle previous = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+                beforePortrait = previous;
+                Rectangle work = Screen.FromControl(this).WorkingArea;
+                WindowState = FormWindowState.Normal;
+                int width = Math.Min(work.Width, Math.Max(MinimumSize.Width, MinimumSize.Width * 16 / 15));
+                width = Math.Max(Math.Min(work.Width, MinimumSize.Width), Math.Min(width, work.Height * 9 / 16));
+                int height = Math.Min(work.Height, Math.Max(MinimumSize.Height, width * 16 / 9));
+                int left = Math.Max(work.Left, Math.Min(previous.Left, work.Right - width));
+                int top = Math.Max(work.Top, Math.Min(previous.Top, work.Bottom - height));
+                Bounds = new Rectangle(left, top, width, height);
+            }
+            else
+            {
+                Rectangle saved = beforePortrait.Value;
+                Rectangle work = Screen.FromRectangle(saved).WorkingArea;
+                int width = Math.Min(work.Width, saved.Width);
+                int height = Math.Min(work.Height, saved.Height);
+                WindowState = FormWindowState.Normal;
+                Bounds = new Rectangle(Math.Max(work.Left, Math.Min(saved.X, work.Right - width)),
+                    Math.Max(work.Top, Math.Min(saved.Y, work.Bottom - height)), width, height);
+                beforePortrait = null;
+                if (beforePortraitState == FormWindowState.Maximized) WindowState = beforePortraitState;
+            }
+        }
+
         private bool HasCaptionBack()
         {
-            return showingDouyin ? douyin.CanReturnToList : player != null && player.Visible;
+            return showingDouyin ? douyin.CanReturnToList : gamePageOpen;
         }
 
         private void GoBack()
@@ -2187,16 +2412,394 @@ namespace MiniGameWindow
         {
             bool hasBack = HasCaptionBack();
             string caption = showingDouyin ? DouyinCaption : WindowCaption;
+            watchOnlyItem.Available = showingDouyin;
+            portraitItem.Available = showingDouyin && !SingleCard;
+            UpdateFloatingState();
             captionBar.UpdateMode(showingDouyin, hasBack);
+            LayoutChrome();
+            UpdateChromeTimer();
             Text = (hasBack ? BackCaption : String.Empty) + SwitchCaption + caption;
+        }
+
+        private void UpdateFloatingState()
+        {
+            bool floating = watchOnly || (showingDouyin && !douyin.PageHasToolbar);
+            if (TopMost != floating) TopMost = floating;
+        }
+
+        private bool PlaybackHidden
+        {
+            get { return hiddenToTray || WindowState == FormWindowState.Minimized; }
+        }
+
+        private void ApplyAudio()
+        {
+            var core = browser == null ? null : browser.CoreWebView2;
+            if (core != null)
+                core.IsMuted = muted || PlaybackHidden || showingDouyin || !gamePageOpen;
+            if (douyin != null)
+                douyin.SetWindowAudio(muted, PlaybackHidden);
+        }
+
+        private async void SuspendGame()
+        {
+            var view = browser;
+            if (view == null || view.CoreWebView2 == null || !gameSurfaceReady || loadedPageAddress == Login4399Address)
+                return;
+            try
+            {
+                await view.CoreWebView2.TrySuspendAsync();
+                // Making the WebView visible resumes it, including after a rapid restore.
+            }
+            catch (InvalidOperationException) { }
+            catch (COMException) { }
+            catch (NotImplementedException) { }
+        }
+
+        private void UpdatePlaybackVisibility()
+        {
+            if (PlaybackHidden == playbackWasHidden)
+                return;
+            playbackWasHidden = PlaybackHidden;
+            if (chromeTimer != null) ApplyChromeMode();
+            ApplyAudio();
+            if (browser != null && gameSurfaceReady)
+            {
+                browser.Visible = !playbackWasHidden;
+                if (playbackWasHidden) SuspendGame();
+            }
+        }
+
+        private void HideToTray()
+        {
+            if (hiddenToTray) return;
+            hiddenToTray = true;
+            if (watchOnly) watchHandle.Hide();
+            UpdatePlaybackVisibility();
+            tray.Visible = true;
+            opacityMenu.Close();
+            gameMenu.Close();
+            // Hide native owned dialogs without ending their modal loops.
+            hiddenDialogs.Clear();
+            IntPtr owner = Handle;
+            EnumThreadWindows(GetWindowThreadProcessId(owner, IntPtr.Zero), delegate(IntPtr window, IntPtr unused)
+            {
+                if (window != owner && IsWindowVisible(window) && GetAncestor(window, 3) == owner)
+                    hiddenDialogs.Add(window);
+                return true;
+            }, IntPtr.Zero);
+            foreach (IntPtr dialog in hiddenDialogs)
+                ShowWindow(dialog, 0);
+            Hide();
+        }
+
+        private void RestoreFromTray()
+        {
+            if (!hiddenToTray && WindowState != FormWindowState.Minimized) return;
+            hiddenToTray = false;
+            if (!Visible) Show();
+            if (WindowState == FormWindowState.Minimized) WindowState = expandedState;
+            UpdatePlaybackVisibility();
+            IntPtr target = Handle;
+            for (int i = hiddenDialogs.Count - 1; i >= 0; i--)
+            {
+                IntPtr dialog = hiddenDialogs[i];
+                if (GetAncestor(dialog, 3) != Handle) continue;
+                ShowWindow(dialog, 8); // SW_SHOWNA
+                if (IsWindowEnabled(dialog) && !(Control.FromHandle(dialog) is WindowAttachment)) target = dialog;
+            }
+            hiddenDialogs.Clear();
+            tray.Visible = false;
+            if (!watchOnly || target != Handle)
+                SetForegroundWindow(target);
+            SyncWatchHandle();
+            UpdateWindowCaption();
+            UpdateChrome();
+        }
+
+        private void LayoutChrome()
+        {
+            if (chromeHost == null || chromeHost.Parent != this) return;
+            bool libraryTools = !showingDouyin && !gamePageOpen;
+            bool videoTools = showingDouyin && douyin.PageHasToolbar && !SingleCard;
+            libraryBar.Visible = libraryTools;
+            douyin.Toolbar.Visible = videoTools;
+
+            int height = captionBar.Height;
+            if (libraryTools) height += libraryBar.Height;
+            if (videoTools) height += douyin.Toolbar.GetPreferredSize(new Size(ClientSize.Width, 0)).Height;
+            chromeHost.SetBounds(Padding.Left, Padding.Top, Math.Max(1, ClientSize.Width - Padding.Horizontal), height);
+            // The full-size content host is a sibling. Only pinned tools reserve space.
+            int inset = compact || SingleCard || watchOnly ? 0 : height;
+            if (contentHost.Padding.Top != inset)
+                contentHost.Padding = new Padding(0, inset, 0, 0);
+        }
+
+        private void ApplyChromeMode()
+        {
+            chromeDelay.Reset();
+            chromeShown = !compact && !SingleCard && !watchOnly;
+            LayoutChrome();
+            chromeHost.Visible = chromeShown;
+            if (surface != null) surface.Schedule();
+            UpdateChromeTimer();
+        }
+
+        private void UpdateChromeTimer()
+        {
+            chromeTimer.Enabled = (compact || showingDouyin) && !watchOnly && Visible && !PlaybackHidden;
+            if (!showingDouyin || !chromeTimer.Enabled) douyin.SetPlaybackPointerInside(false);
+        }
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr WindowFromPoint(Point point);
+
+        private void UpdateChrome()
+        {
+            if (watchOnly || PlaybackHidden || !Visible) return;
+            Point screenPoint = Cursor.Position;
+            Point pointer = PointToClient(screenPoint);
+            IntPtr underPointer = ClientRectangle.Contains(pointer) ? GetAncestor(WindowFromPoint(screenPoint), 2) : IntPtr.Zero;
+            bool overWindow = underPointer == Handle ||
+                (resizeFrame != null && resizeFrame.IsHandleCreated && underPointer == resizeFrame.Handle);
+            if (showingDouyin) douyin.SetPlaybackPointerInside(overWindow);
+            if (!compact && !SingleCard) return;
+            int bottom = chromeShown ? chromeHost.Bottom + Math.Max(6, captionBar.Height / 4)
+                : chromeHost.Top + captionBar.Height;
+            bool hovering = overWindow && pointer.Y < bottom;
+            bool interacting = opacityMenu.Visible || captionBar.AdjustingOpacity ||
+                (showingDouyin && douyin.DraggingSearchSelection);
+            bool wantShown = chromeShown ? hovering || interacting :
+                hovering && Control.MouseButtons == MouseButtons.None;
+            if (wantShown == chromeShown)
+            {
+                chromeDelay.Reset();
+                return;
+            }
+
+            Size tolerance = SystemInformation.MouseHoverSize;
+            if (!chromeDelay.IsRunning || (!chromeShown &&
+                (Math.Abs(pointer.X - dwellOrigin.X) > Math.Max(2, tolerance.Width / 2) ||
+                 Math.Abs(pointer.Y - dwellOrigin.Y) > Math.Max(2, tolerance.Height / 2))))
+            {
+                dwellOrigin = pointer;
+                chromeDelay.Restart();
+            }
+            if (chromeDelay.ElapsedMilliseconds < (chromeShown ? HideDelayMs : RevealDelayMs)) return;
+            chromeDelay.Reset();
+            chromeShown = wantShown;
+            chromeHost.Visible = chromeShown;
+        }
+
+        private void LoadWindowPreferences()
+        {
+            try
+            {
+                if (!File.Exists(preferencesPath)) return;
+                string[] lines = File.ReadAllLines(preferencesPath);
+                if (lines.Length < 6) return;
+                if (lines.Length >= 7) portraitPreferred = lines[6] == "1";
+                if (lines.Length >= 8) startupView = lines[7];
+                startupViewBounds = ReadWindowBounds(lines, 8);
+                int binding;
+                if (Int32.TryParse(lines[5], out binding) && ShortcutChoices.Contains((Keys)binding))
+                    shortcutBinding = (Keys)binding;
+                compact = lines[4] != "0";
+                var normal = ReadWindowBounds(lines, 0);
+                if (!normal.HasValue) return;
+                StartPosition = FormStartPosition.Manual;
+                RestoreVisibleBounds(normal.Value);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        private static Rectangle? ReadWindowBounds(string[] lines, int offset)
+        {
+            int x, y, width, height;
+            if (lines.Length < offset + 4 || !Int32.TryParse(lines[offset], out x) ||
+                !Int32.TryParse(lines[offset + 1], out y) || !Int32.TryParse(lines[offset + 2], out width) ||
+                !Int32.TryParse(lines[offset + 3], out height) || width <= 0 || height <= 0) return null;
+            return new Rectangle(x, y, width, height);
+        }
+
+        private void RestoreVisibleBounds(Rectangle saved)
+        {
+            Rectangle work = Screen.FromPoint(saved.Location).WorkingArea;
+            int width = Math.Min(work.Width, Math.Max(MinimumSize.Width, saved.Width));
+            int height = Math.Min(work.Height, Math.Max(MinimumSize.Height, saved.Height));
+            Bounds = new Rectangle(Math.Max(work.Left, Math.Min(saved.X, work.Right - width)),
+                Math.Max(work.Top, Math.Min(saved.Y, work.Bottom - height)), width, height);
+        }
+
+        private void SaveWindowPreferences()
+        {
+            Rectangle current = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+            Rectangle normal = beforePortrait ?? beforeSingleCard ?? current;
+            if (normal.Width <= 0 || normal.Height <= 0) return;
+            string view = SingleCard ? "single-card" : showingDouyin ? "douyin" : "games";
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(preferencesPath));
+                string temp = preferencesPath + ".tmp";
+                File.WriteAllLines(temp, new[] { normal.X.ToString(), normal.Y.ToString(), normal.Width.ToString(),
+                    normal.Height.ToString(), compact ? "1" : "0", ((int)shortcutBinding).ToString(), portraitPreferred ? "1" : "0",
+                    view, current.X.ToString(), current.Y.ToString(), current.Width.ToString(), current.Height.ToString() });
+                if (File.Exists(preferencesPath)) File.Replace(temp, preferencesPath, null);
+                else File.Move(temp, preferencesPath);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        private delegate bool WindowVisitor(IntPtr window, IntPtr unused);
+        [DllImport("user32.dll")]
+        private static extern bool EnumThreadWindows(uint threadId, WindowVisitor visitor, IntPtr parameter);
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr window, IntPtr processId);
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetAncestor(IntPtr window, uint kind);
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowEnabled(IntPtr window);
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr window, int command);
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr window);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetLayeredWindowAttributes(IntPtr window, uint colorKey, byte alpha, uint flags);
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr window);
+
+        private bool ApplyWatchOpacity()
+        {
+            return SetLayeredWindowAttributes(Handle, 0, (byte)Math.Round(255 * Opacity), 2); // LWA_ALPHA
+        }
+
+        private void SetWatchOnly(bool enable)
+        {
+            if (watchOnly == enable) return;
+            if (!enable) watchHandle.Hide();
+            watchOnly = enable;
+            UpdateStyles();
+            if (enable && !ApplyWatchOpacity())
+            {
+                watchOnly = false;
+                UpdateStyles();
+                MessageBox.Show(this, "无法开启鼠标穿透，请重新打开小窗后再试。", DouyinCaption);
+                return;
+            }
+            UpdateFloatingState();
+            ApplyChromeMode();
+            SyncWatchHandle();
+            if (enable && GetAncestor(GetForegroundWindow(), 3) == Handle &&
+                previousWorkWindow != IntPtr.Zero && IsWindowVisible(previousWorkWindow) &&
+                IsWindowEnabled(previousWorkWindow) && !IsIconic(previousWorkWindow))
+                SetForegroundWindow(previousWorkWindow);
+        }
+
+        private void SyncWatchHandle()
+        {
+            if (watchHandle == null || watchHandle.IsDisposed) return;
+            if (!watchOnly || PlaybackHidden || !Visible)
+            {
+                if (watchHandle.Visible) watchHandle.Hide();
+                if (resizeFrame != null) resizeFrame.RefreshAttachment();
+                return;
+            }
+            PositionWatchHandle();
+            if (!watchHandle.Visible) watchHandle.Show(this);
+            if (resizeFrame != null) resizeFrame.RefreshAttachment();
+        }
+
+        private void PositionWatchHandle()
+        {
+            if (!watchOnly || PlaybackHidden || !Visible || watchHandle == null || watchHandle.IsDisposed) return;
+            Rectangle video = RectangleToScreen(ClientRectangle);
+            Rectangle area = Rectangle.Intersect(video, Screen.FromRectangle(video).WorkingArea);
+            if (area.IsEmpty) area = Screen.FromRectangle(video).WorkingArea;
+            int gap = Math.Max(2, Font.Height / 5);
+            watchHandle.Location = new Point(Math.Max(area.Left, area.Right - watchHandle.Width - gap),
+                Math.Max(area.Top, area.Bottom - watchHandle.Height - gap));
+        }
+
+        // A child of the layered video window would also be click-through.
+        private sealed class WatchOnlyHandle : Form
+        {
+            private const string LabelText = "退出只看";
+
+            private WatchOnlyHandle(Font font)
+            {
+                FormBorderStyle = FormBorderStyle.None;
+                ShowInTaskbar = false;
+                StartPosition = FormStartPosition.Manual;
+                AutoScaleMode = AutoScaleMode.None;
+                Font = font;
+            }
+
+            internal WatchOnlyHandle(Font font, Action exit) : this(font)
+            {
+                Text = AccessibleName = LabelText;
+                AccessibleRole = AccessibleRole.PushButton;
+                Cursor = Cursors.Hand;
+                BackColor = SystemColors.Info;
+                ForeColor = SystemColors.InfoText;
+                var label = TextRenderer.MeasureText(LabelText, Font);
+                ClientSize = new Size(label.Width + 6, label.Height + 6);
+                MouseClick += delegate(object sender, MouseEventArgs e)
+                {
+                    if (e.Button == MouseButtons.Left) exit();
+                };
+            }
+
+            protected override bool ShowWithoutActivation { get { return true; } }
+
+            protected override CreateParams CreateParams
+            {
+                get
+                {
+                    var parameters = base.CreateParams;
+                    parameters.ExStyle |= ExNoActivate | 0x80; // WS_EX_TOOLWINDOW
+                    return parameters;
+                }
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                base.OnPaint(e);
+                ControlPaint.DrawBorder(e.Graphics, ClientRectangle, SystemColors.ControlDark, ButtonBorderStyle.Solid);
+                TextRenderer.DrawText(e.Graphics, LabelText, Font, ClientRectangle, ForeColor,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            }
+
+            protected override void WndProc(ref Message message)
+            {
+                if (message.Msg == 0x0021) // WM_MOUSEACTIVATE
+                {
+                    message.Result = new IntPtr(3); // MA_NOACTIVATE, deliver the click
+                    return;
+                }
+                base.WndProc(ref message);
+            }
         }
 
         private void SetWindowOpacity(int percent)
         {
             Opacity = percent / 100.0;
+            dragGlove.RenderIcon();
+            cornerClose.RenderIcon();
             captionBar.UpdateOpacity(percent);
-            foreach (ToolStripMenuItem item in opacityMenu.Items)
-                item.Checked = (int)item.Tag == percent;
+            foreach (var item in opacityMenu.Items.OfType<ToolStripMenuItem>())
+                if (item.Tag is int) item.Checked = (int)item.Tag == percent;
+        }
+
+        protected override bool ShowWithoutActivation
+        {
+            get { return watchOnly || base.ShowWithoutActivation; }
         }
 
         protected override CreateParams CreateParams
@@ -2206,6 +2809,7 @@ namespace MiniGameWindow
                 var parameters = base.CreateParams;
                 parameters.Style &= ~WindowCaptionStyle;
                 parameters.Style |= WindowSizingFrameStyle | WindowMinimizeStyle | WindowMaximizeStyle;
+                if (watchOnly) parameters.ExStyle |= ExLayered | ExTransparent | ExNoActivate;
                 return parameters;
             }
         }
@@ -2213,7 +2817,9 @@ namespace MiniGameWindow
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            shortcuts = new WindowShortcuts(Handle);
+            ApplyFrameColor();
+            shortcuts = new WindowShortcuts(Handle, shortcutBinding);
+            if (watchOnly) ApplyWatchOpacity();
         }
 
         protected override void OnHandleDestroyed(EventArgs e)
@@ -2226,9 +2832,35 @@ namespace MiniGameWindow
             base.OnHandleDestroyed(e);
         }
 
+        [DllImport("user32.dll")]
+        private static extern bool IsZoomed(IntPtr window);
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref uint value, int size);
+
+        private void ApplyFrameColor()
+        {
+            if (!IsHandleCreated) return;
+            // Windows 11 can draw a compositor border even when the entire window is client area.
+            uint color = 0xfffffffeu; // DWMWA_COLOR_NONE
+            DwmSetWindowAttribute(Handle, 34, ref color, sizeof(uint));
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            base.OnLoad(e);
+            if (startupView != "douyin" && startupView != "single-card") return;
+            bool card = startupView == "single-card";
+            startupView = null;
+            SwitchWindow();
+            if (card) SetSingleCard(true);
+            if (startupViewBounds.HasValue) RestoreVisibleBounds(startupViewBounds.Value);
+        }
+
         protected override async void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            ApplyChromeMode();
             if (shortcuts != null && !shortcuts.IsRegistered)
                 MessageBox.Show(this, "快捷键注册失败。你仍可用标题栏和任务栏折叠、展开窗口。",
                     Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -2239,20 +2871,42 @@ namespace MiniGameWindow
         {
             base.OnResize(e);
             if (captionBar != null)
+            {
                 captionBar.UpdateMaximizeButton();
+                LayoutChrome();
+                UpdatePlaybackVisibility();
+                SyncWatchHandle();
+            }
             if (WindowState != FormWindowState.Minimized)
                 expandedState = WindowState;
         }
 
-        protected override void OnDeactivate(EventArgs e)
-        {
-            if (shortcuts != null)
-                shortcuts.CancelCollapse();
-            base.OnDeactivate(e);
-        }
-
         protected override void WndProc(ref Message message)
         {
+            // Keep native resizing and system commands, with the client occupying the normal window frame.
+            if (message.Msg == 0x0083 && !IsZoomed(message.HWnd)) // WM_NCCALCSIZE
+            {
+                message.Result = IntPtr.Zero;
+                return;
+            }
+            if (message.Msg == 0x0084 && !watchOnly && WindowState == FormWindowState.Normal) // WM_NCHITTEST
+            {
+                long packed = message.LParam.ToInt64();
+                Point p = PointToClient(new Point(unchecked((short)packed), unchecked((short)(packed >> 16))));
+                if (ClientRectangle.Contains(p))
+                {
+                    message.Result = new IntPtr(ResizeZones.Hit(ClientSize, p));
+                    return;
+                }
+            }
+            // WM_ACTIVATE supplies the window that the user just left.
+            if (message.Msg == 0x0006 && (message.WParam.ToInt64() & 0xffff) != 0 && message.LParam != IntPtr.Zero)
+            {
+                IntPtr owner = GetAncestor(message.LParam, 3); // GA_ROOTOWNER includes owned dialogs.
+                if (owner != IntPtr.Zero && owner != Handle)
+                    previousWorkWindow = GetAncestor(message.LParam, 2); // GA_ROOT keeps the active Office dialog.
+            }
+
             int hit = (int)message.WParam.ToInt64();
             if (message.Msg == NonClientDoubleClickMessage &&
                 (hit == CaptionHit || (hit >= FirstSizingHit && hit <= LastSizingHit)))
@@ -2261,30 +2915,16 @@ namespace MiniGameWindow
                 return;
             }
 
-            var command = WindowShortcut.None;
-            if (message.Msg == WindowShortcuts.InputMessage && shortcuts != null)
-            {
-                command = shortcuts.Read(message.LParam,
-                    WindowState == FormWindowState.Minimized, GetForegroundWindow() == Handle);
-            }
-
+            bool toggle = message.Msg == WindowShortcuts.InputMessage && shortcuts != null &&
+                shortcuts.ReadToggle(message.LParam);
             base.WndProc(ref message);
-
-            if (command == WindowShortcut.Collapse && GetForegroundWindow() == Handle)
-                WindowState = FormWindowState.Minimized;
-            if (command == WindowShortcut.Expand && WindowState == FormWindowState.Minimized)
+            if (toggle && tray != null && !IsDisposed)
             {
-                var previousState = expandedState;
-                ShowWindow(Handle, RestoreWindow);
-                WindowState = previousState;
-                Activate();
+                if (hiddenToTray || WindowState == FormWindowState.Minimized)
+                    RestoreFromTray();
+                else
+                    HideToTray();
             }
         }
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr GetForegroundWindow();
-
-        [DllImport("user32.dll")]
-        private static extern bool ShowWindow(IntPtr window, int command);
     }
 }

@@ -31,6 +31,129 @@ namespace MiniGameWindow
         private ulong? navigationId;
         private bool starting;
         private bool active;
+        private bool windowMuted = true;
+        private bool windowHidden;
+        private bool pageHasToolbar = true;
+        private bool portrait;
+        private bool singleCard;
+        private bool inlineCard;
+        private Uri previewAddress;
+        private int linkRequest;
+        private bool MainViewMuted
+        {
+            get { return windowMuted || windowHidden || !active || (singleCard && !inlineCard); }
+        }
+        private WebView2 cardPlayer;
+        private bool playerInitialized;
+        private ulong? cardNavigation;
+        private bool startupRetried;
+        private bool cardMayAutoplay;
+        private bool cardPointerInside;
+
+        internal void SetPlaybackPointerInside(bool inside)
+        {
+            if (cardPointerInside == inside) return;
+            cardPointerInside = inside;
+            if (browser != null && browser.CoreWebView2 != null) SendCardPointer(browser.CoreWebView2);
+            if (playerInitialized && cardPlayer != null)
+                SendCardPointer(cardPlayer.CoreWebView2);
+        }
+
+        private void SendCardPointer(CoreWebView2 core)
+        {
+            try { core.PostWebMessageAsString(cardPointerInside ? "mini-card:pointer-in" : "mini-card:pointer-out"); }
+            catch (InvalidOperationException) { }
+            catch (COMException) { }
+        }
+        private string cardVideoId;
+        private string preferredCardId;
+        private string pageScript;
+
+        internal void SetSingleCard(bool enabled)
+        {
+            singleCard = enabled;
+            inlineCard = false;
+            CloseCardPlayer();
+            var core = browser == null ? null : browser.CoreWebView2;
+            if (core == null) return;
+            Uri page;
+            preferredCardId = null;
+            if (enabled && TryGetDouyinAddress(core.Source, out page) && (IsPlayback(page) || page == previewAddress))
+            {
+                inlineCard = true;
+                var match = System.Text.RegularExpressions.Regex.Match(page.PathAndQuery,
+                    @"(?:/(?:video|note)/|[?&]modal_id=)([0-9]{6,22})(?=[/?&#]|$)");
+                if (match.Success) preferredCardId = match.Groups[1].Value;
+            }
+            SendLayout(core);
+            core.IsMuted = MainViewMuted;
+            if (enabled) BeginInvoke(new Action(delegate
+            {
+                // The title-bar menu temporarily owns focus. Return the wheel to the active view.
+                if (IsDisposed || Disposing || !singleCard || !active || windowHidden || !Visible ||
+                    Form.ActiveForm != FindForm() || browser == null) return;
+                if (cardPlayer == null && browser.CanFocus) browser.Focus();
+            }));
+        }
+
+        internal void SetPortrait(bool enabled)
+        {
+            portrait = enabled;
+            if (browser != null && browser.CoreWebView2 != null)
+                SendLayout(browser.CoreWebView2);
+        }
+
+        private void SendLayout(CoreWebView2 core)
+        {
+            try
+            {
+                Uri page;
+                if (TryGetDouyinAddress(core.Source, out page) && page.IdnHost == MainHost)
+                {
+                    core.PostWebMessageAsString(portrait ? "mini-douyin:portrait" : "mini-douyin:auto");
+                    core.PostWebMessageAsString(singleCard ? "mini-card:on:" + preferredCardId : "mini-card:off");
+                }
+            }
+            catch (InvalidOperationException) { }
+            catch (COMException) { }
+        }
+
+        internal bool DraggingSearchSelection
+        {
+            get { return searchBox.Capture && (Control.MouseButtons & MouseButtons.Left) != 0; }
+        }
+        internal Control Toolbar { get { return toolbar; } }
+        internal bool PageHasToolbar { get { return pageHasToolbar && previewAddress == null && cardVideoId == null; } }
+
+        internal void SetWindowAudio(bool muted, bool hidden)
+        {
+            bool justHidden = hidden && !windowHidden;
+            windowMuted = muted;
+            windowHidden = hidden;
+            if (justHidden) cardMayAutoplay = false;
+            var core = browser == null ? null : browser.CoreWebView2;
+            if (core == null)
+                return;
+            core.IsMuted = MainViewMuted;
+            var playback = cardPlayer == null ? null : cardPlayer.CoreWebView2;
+            if (playback != null)
+            {
+                playback.IsMuted = windowMuted || windowHidden || !active;
+                if (justHidden) PauseMedia(playback);
+            }
+            if (justHidden)
+                PauseMedia(core);
+        }
+
+        private static async void PauseMedia(CoreWebView2 core)
+        {
+            try
+            {
+                await core.ExecuteScriptAsync("window.miniGameWindowPauseMedia && window.miniGameWindowPauseMedia()");
+            }
+            catch (InvalidOperationException) { }
+            catch (COMException) { }
+        }
         private bool loadFailed;
 
         internal DouyinView(string profilePath, string scriptPath)
@@ -38,9 +161,8 @@ namespace MiniGameWindow
             this.profilePath = profilePath;
             this.scriptPath = scriptPath;
 
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
@@ -113,9 +235,8 @@ namespace MiniGameWindow
             };
             status.TextChanged += delegate { status.Visible = status.Text.Length != 0; };
             content = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
-            layout.Controls.Add(toolbar, 0, 0);
-            layout.Controls.Add(status, 0, 1);
-            layout.Controls.Add(content, 0, 2);
+            layout.Controls.Add(status, 0, 0);
+            layout.Controls.Add(content, 0, 1);
             Controls.Add(layout);
         }
 
@@ -144,14 +265,28 @@ namespace MiniGameWindow
             {
                 Uri source;
                 var core = browser == null ? null : browser.CoreWebView2;
-                return core != null && TryGetDouyinAddress(core.Source, out source) && !IsList(source);
+                return cardVideoId != null || previewAddress != null || (core != null && TryGetDouyinAddress(core.Source, out source) && !IsList(source));
             }
         }
 
         internal void BackToList()
         {
+            if (cardVideoId != null || inlineCard)
+            {
+                inlineCard = false;
+                CloseCardPlayer();
+                browser.CoreWebView2.IsMuted = MainViewMuted;
+                browser.CoreWebView2.PostWebMessageAsString("mini-card:cover");
+                RefreshPage(browser.CoreWebView2);
+                return;
+            }
             if (browser != null && browser.CoreWebView2 != null)
-                browser.CoreWebView2.Navigate(lastListAddress);
+            {
+                if (previewAddress != null)
+                    browser.CoreWebView2.PostWebMessageAsString("mini-douyin:close-preview");
+                else
+                    browser.CoreWebView2.Navigate(lastListAddress);
+            }
         }
 
         private void SearchVideos()
@@ -195,7 +330,7 @@ namespace MiniGameWindow
             if (browser != null)
             {
                 var existing = browser.CoreWebView2;
-                existing.IsMuted = false;
+                existing.IsMuted = MainViewMuted;
                 if (loadFailed)
                     BackToList();
                 return;
@@ -219,9 +354,9 @@ namespace MiniGameWindow
 
                 var core = view.CoreWebView2;
                 core.Settings.IsWebMessageEnabled = true;
-                core.WebMessageReceived += OnAccountMessage;
+                core.WebMessageReceived += OnPageMessage;
                 core.Settings.AreDefaultContextMenusEnabled = false;
-                core.IsMuted = !active;
+                core.IsMuted = windowMuted || windowHidden || !active;
                 core.LaunchingExternalUriScheme += delegate(object sender, CoreWebView2LaunchingExternalUriSchemeEventArgs args)
                 {
                     args.Cancel = true;
@@ -231,12 +366,12 @@ namespace MiniGameWindow
                 core.NavigationCompleted += OnNavigationCompleted;
                 core.SourceChanged += OnSourceChanged;
 
-                string script = File.ReadAllText(scriptPath, Encoding.GetEncoding(936));
-                await core.AddScriptToExecuteOnDocumentCreatedAsync(script);
+                pageScript = File.ReadAllText(scriptPath, Encoding.GetEncoding(936));
+                await core.AddScriptToExecuteOnDocumentCreatedAsync(pageScript);
                 if (IsDisposed || Disposing)
                     return;
 
-                core.IsMuted = !active;
+                core.IsMuted = MainViewMuted;
                 view.ZoomFactor = 0.7;
                 core.Navigate(ListAddress);
             }
@@ -273,10 +408,26 @@ namespace MiniGameWindow
                 return;
 
             var core = (CoreWebView2)sender;
-            BeginInvoke(new Action(delegate
+            string from = core.Source;
+            bool userClick = args.IsUserInitiated;
+            int request = ++linkRequest;
+            BeginInvoke(new Action(async delegate
             {
-                if (active && !IsDisposed && !Disposing)
-                    core.Navigate(destination.AbsoluteUri);
+                if (request != linkRequest || !active || IsDisposed || Disposing || browser == null) return;
+                bool main = browser.CoreWebView2 == core;
+                if (!main && (cardPlayer == null || cardPlayer.CoreWebView2 != core)) return;
+                if (main && userClick && IsPlayback(destination) && core.Source == from)
+                {
+                    // A new-window link is opened in this view, so the normal document referrer can be empty.
+                    string address = destination.GetComponents(UriComponents.AbsoluteUri, UriFormat.UriEscaped);
+                    string encoded = Convert.ToBase64String(Encoding.ASCII.GetBytes(address));
+                    try { await core.ExecuteScriptAsync("window.miniWindowConfirmLink && window.miniWindowConfirmLink(atob('" + encoded + "'))"); }
+                    catch (InvalidOperationException) { }
+                    catch (COMException) { }
+                }
+                if (request != linkRequest || !active || IsDisposed || Disposing || browser == null ||
+                    (main ? browser.CoreWebView2 != core : cardPlayer == null || cardPlayer.CoreWebView2 != core)) return;
+                if (core.Source == from) core.Navigate(destination.AbsoluteUri);
             }));
         }
 
@@ -304,8 +455,16 @@ namespace MiniGameWindow
             navigationId = null;
             Uri source;
             var core = (CoreWebView2)sender;
+            if (!args.IsSuccess && args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled)
+            {
+                status.Text = String.Empty;
+                RefreshPage(core);
+                return;
+            }
             loadFailed = !args.IsSuccess || !TryGetDouyinAddress(core.Source, out source);
             status.Text = loadFailed ? "¶¶ÒôÒ³Ãæ¼ÓÔØÊ§°Ü£¬¿ÉÇÐ»»´°¿ÚºóÖØÊÔ¡£" : String.Empty;
+            if (windowHidden)
+                PauseMedia(core);
             RefreshPage(core);
         }
 
@@ -318,10 +477,16 @@ namespace MiniGameWindow
         {
             Uri source;
             bool isDouyin = TryGetDouyinAddress(core.Source, out source);
+            if (previewAddress != null && (!isDouyin || source != previewAddress)) previewAddress = null;
+            if (inlineCard && previewAddress == null && (!isDouyin || !IsPlayback(source)))
+            {
+                inlineCard = false;
+                core.IsMuted = MainViewMuted;
+            }
             if (isDouyin && IsList(source))
                 lastListAddress = source.AbsoluteUri;
 
-            toolbar.Visible = loadFailed || !isDouyin || !IsPlayback(source);
+            pageHasToolbar = loadFailed || !isDouyin || !IsPlayback(source);
             searchButton.Enabled = !navigationId.HasValue;
             login.Enabled = !navigationId.HasValue && !loadFailed && isDouyin && source.IdnHost == MainHost;
             var changed = PageChanged;
@@ -329,7 +494,7 @@ namespace MiniGameWindow
                 changed(this, EventArgs.Empty);
         }
 
-        private void OnAccountMessage(object sender, CoreWebView2WebMessageReceivedEventArgs args)
+        private void OnPageMessage(object sender, CoreWebView2WebMessageReceivedEventArgs args)
         {
             Uri source;
             Uri page;
@@ -348,6 +513,40 @@ namespace MiniGameWindow
                 return;
             }
 
+            if (message == "mini-douyin:preview-open" || message == "mini-douyin:preview-closed")
+            {
+                previewAddress = message == "mini-douyin:preview-open" && IsList(page) ? page : null;
+                RefreshPage(core);
+                return;
+            }
+            const string playPrefix = "mini-card:play:";
+            if (singleCard && active && !windowHidden && message != null && message.StartsWith(playPrefix, StringComparison.Ordinal))
+            {
+                string id = message.Substring(playPrefix.Length);
+                if (System.Text.RegularExpressions.Regex.IsMatch(id, @"\A[0-9]{6,22}\z"))
+                    OpenCardPlayer(id);
+                return;
+            }
+            if (singleCard && active && !windowHidden && cardPlayer == null &&
+                message == "mini-card:return-list" && (IsPlayback(page) || page == previewAddress))
+            {
+                if (page == previewAddress) core.PostWebMessageAsString("mini-douyin:close-preview");
+                else core.Navigate(lastListAddress);
+                return;
+            }
+            if (singleCard && (message == "mini-card:inline" || message == "mini-card:background"))
+            {
+                inlineCard = message == "mini-card:inline" && (IsPlayback(page) || page == previewAddress) && cardPlayer == null;
+                core.IsMuted = MainViewMuted;
+                return;
+            }
+            if (message == "mini-douyin:layout?")
+            {
+                SendLayout(core);
+                SendCardPointer(core);
+                return;
+            }
+
             if (message == null || !message.StartsWith(AccountMessagePrefix, StringComparison.Ordinal) ||
                 message.Length > AccountMessagePrefix.Length + 200)
                 return;
@@ -356,6 +555,163 @@ namespace MiniGameWindow
             accountName.Text = nickname;
             accountName.Visible = nickname.Length > 0;
             login.Visible = nickname.Length == 0;
+        }
+
+        private void CloseCardPlayer()
+        {
+            var old = cardPlayer;
+            cardPlayer = null;
+            cardVideoId = null;
+            playerInitialized = false;
+            cardNavigation = null;
+            if (old == null) return;
+            content.Controls.Remove(old);
+            old.Dispose();
+        }
+
+        private async void OpenCardPlayer(string id)
+        {
+            var list = browser.CoreWebView2;
+            if (cardVideoId == id) return;
+            cardVideoId = id;
+            cardNavigation = null;
+            startupRetried = false;
+            inlineCard = false;
+            list.IsMuted = MainViewMuted;
+            cardMayAutoplay = active && !windowHidden;
+            // Keep the list alive for previous cards, lazy loading and an instant return.
+            browser.BringToFront();
+            RefreshPage(list);
+            var view = cardPlayer;
+            try
+            {
+                if (view == null)
+                {
+                    view = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = BackColor };
+                    cardPlayer = view;
+                    content.Controls.Add(view);
+                    browser.BringToFront();
+                    await view.EnsureCoreWebView2Async(list.Environment);
+                    if (view != cardPlayer || IsDisposed) return;
+                    var playerCore = view.CoreWebView2;
+                    playerCore.Settings.AreDefaultContextMenusEnabled = false;
+                    playerCore.Settings.IsWebMessageEnabled = true;
+                    playerCore.NewWindowRequested += OnNewWindowRequested;
+                    playerCore.LaunchingExternalUriScheme += delegate(object s, CoreWebView2LaunchingExternalUriSchemeEventArgs e) { e.Cancel = true; };
+                    string navigatingId = null;
+                    playerCore.NavigationStarting += delegate(object s, CoreWebView2NavigationStartingEventArgs e)
+                    {
+                        Uri target;
+                        if (!TryGetDouyinAddress(e.Uri, out target)) { e.Cancel = true; return; }
+                        cardNavigation = e.NavigationId;
+                        navigatingId = IsCardPage(target, cardVideoId) ? cardVideoId : null;
+                    };
+                    playerCore.WebMessageReceived += OnCardPlayerMessage;
+                    playerCore.NavigationCompleted += delegate(object s, CoreWebView2NavigationCompletedEventArgs e)
+                    {
+                        if (view != cardPlayer || cardNavigation != e.NavigationId) return;
+                        if (windowHidden) PauseMedia(playerCore);
+                        if (!e.IsSuccess && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
+                        {
+                            if (navigatingId == null) { view.BringToFront(); return; }
+                            var error = e.WebErrorStatus;
+                            bool transient = error == CoreWebView2WebErrorStatus.Timeout || error == CoreWebView2WebErrorStatus.ConnectionReset ||
+                                error == CoreWebView2WebErrorStatus.ConnectionAborted || error == CoreWebView2WebErrorStatus.CannotConnect ||
+                                error == CoreWebView2WebErrorStatus.HostNameNotResolved || error == CoreWebView2WebErrorStatus.ServerUnreachable ||
+                                error == CoreWebView2WebErrorStatus.Disconnected;
+                            HandleCardFailure(view, navigatingId, e.NavigationId, transient);
+                        }
+                        else if (e.IsSuccess)
+                        {
+                            Uri site;
+                            if (TryGetDouyinAddress(playerCore.Source, out site) &&
+                                (site.IdnHost != MainHost || !site.AbsolutePath.StartsWith("/video/", StringComparison.Ordinal)))
+                                view.BringToFront();
+                        }
+                    };
+                    await playerCore.AddScriptToExecuteOnDocumentCreatedAsync("window.miniDouyinCardPlayer = true;\n" + pageScript);
+                    if (view != cardPlayer || IsDisposed) return;
+                    view.ZoomFactor = browser.ZoomFactor;
+                    playerInitialized = true;
+                }
+                if (!playerInitialized) return; // The initial continuation opens the most recently requested card.
+                var core = view.CoreWebView2;
+                core.IsMuted = windowMuted || windowHidden || !active;
+                core.Navigate("https://www.douyin.com/video/" + cardVideoId);
+            }
+            catch (Exception)
+            {
+                if (view == cardPlayer && !IsDisposed) CardPlaybackFailed();
+            }
+        }
+
+        private void HandleCardFailure(WebView2 view, string id, ulong? navigation, bool retryStartup)
+        {
+            if (!navigation.HasValue || IsDisposed || Disposing) return;
+            BeginInvoke(new Action(delegate
+            {
+                if (IsDisposed || Disposing || cardPlayer != view || cardVideoId != id || cardNavigation != navigation) return;
+                if (retryStartup && !startupRetried && active && !windowHidden && cardMayAutoplay)
+                {
+                    startupRetried = true;
+                    cardNavigation = null;
+                    try
+                    {
+                        view.CoreWebView2.Navigate("https://www.douyin.com/video/" + id);
+                        return;
+                    }
+                    catch (InvalidOperationException) { }
+                    catch (COMException) { }
+                }
+                CardPlaybackFailed();
+            }));
+        }
+
+        private static bool IsCardPage(Uri page, string id)
+        {
+            if (id == null || page.IdnHost != MainHost) return false;
+            string path = page.AbsolutePath.TrimEnd('/');
+            string modalId = GetVideoModalId(page);
+            return (path == "/video/" + id || path == "/note/" + id) && (modalId == null || modalId == id);
+        }
+
+        private void CardPlaybackFailed()
+        {
+            string failedId = cardVideoId;
+            CloseCardPlayer();
+            if (failedId == null || browser == null || browser.CoreWebView2 == null) return;
+            browser.CoreWebView2.PostWebMessageAsString("mini-card:failed:" + failedId);
+            RefreshPage(browser.CoreWebView2);
+        }
+
+        private void OnCardPlayerMessage(object sender, CoreWebView2WebMessageReceivedEventArgs args)
+        {
+            var view = cardPlayer;
+            if (!singleCard || !active || view == null || view.CoreWebView2 != sender || browser == null) return;
+            Uri page, source;
+            var core = view.CoreWebView2;
+            if (!TryGetDouyinAddress(args.Source, out source) || source.IdnHost != MainHost ||
+                !TryGetDouyinAddress(core.Source, out page) || page != source || !IsCardPage(page, cardVideoId)) return;
+            string msg;
+            try { msg = args.TryGetWebMessageAsString(); }
+            catch (ArgumentException) { return; }
+            if (msg == "mini-card:can-play?")
+            {
+                core.PostWebMessageAsString("mini-card:owner:" + cardVideoId);
+                core.PostWebMessageAsString(cardMayAutoplay && !windowHidden ? "mini-card:autoplay" : "mini-card:pause");
+            }
+            else if (msg == "mini-card:ready")
+            {
+                if (windowHidden) PauseMedia(core);
+                bool focusPlayer = !windowHidden && Form.ActiveForm == FindForm() && browser.ContainsFocus;
+                view.BringToFront();
+                if (focusPlayer && view.CanFocus) view.Focus();
+                SendCardPointer(core);
+            }
+            else if (msg == "mini-card:media-error" || msg == "mini-card:startup-error")
+                HandleCardFailure(view, cardVideoId, cardNavigation, msg == "mini-card:startup-error");
+            else if (!windowHidden && (msg == "mini-card:next" || msg == "mini-card:previous"))
+                browser.CoreWebView2.PostWebMessageAsString(msg);
         }
 
         private async void OpenLogin(object sender, EventArgs args)
@@ -392,32 +748,34 @@ namespace MiniGameWindow
                 (uri.IdnHost == "douyin.com" || uri.IdnHost.EndsWith(".douyin.com", StringComparison.Ordinal));
         }
 
-        private static bool HasVideoModal(Uri uri)
+        private static string GetVideoModalId(Uri uri)
         {
             // The curated feed opens a video overlay using modal_id without changing the path.
             foreach (var parameter in uri.Query.TrimStart('?').Split('&'))
             {
                 if (parameter.StartsWith("modal_id=", StringComparison.Ordinal) && parameter.Length > "modal_id=".Length)
-                    return true;
+                    return parameter.Substring("modal_id=".Length);
             }
-            return false;
+            return null;
         }
 
         private static bool IsPlayback(Uri uri)
         {
             return uri.IdnHost == MainHost &&
-                (HasVideoModal(uri) || uri.AbsolutePath.StartsWith("/video/", StringComparison.Ordinal) ||
+                (GetVideoModalId(uri) != null || uri.AbsolutePath.StartsWith("/video/", StringComparison.Ordinal) ||
                  uri.AbsolutePath.StartsWith("/note/", StringComparison.Ordinal));
         }
 
         private static bool IsList(Uri uri)
         {
-            if (uri.IdnHost != MainHost || HasVideoModal(uri))
+            if (uri.IdnHost != MainHost || GetVideoModalId(uri) != null)
                 return false;
 
             string path = uri.AbsolutePath;
             return path == "/" || path == "/jingxuan" || path.StartsWith("/jingxuan/", StringComparison.Ordinal) ||
-                path == "/search" || path.StartsWith("/search/", StringComparison.Ordinal);
+                path == "/search" || path.StartsWith("/search/", StringComparison.Ordinal) ||
+                path.StartsWith("/user/", StringComparison.Ordinal) || path.StartsWith("/collection/", StringComparison.Ordinal) ||
+                path.StartsWith("/mix/", StringComparison.Ordinal) || path.StartsWith("/series/", StringComparison.Ordinal);
         }
     }
 }
