@@ -4,11 +4,16 @@
 
 ## 下载与运行
 
-[直接下载 Windows x64 便携版 v0.1.2](https://github.com/p516757794/slacking-off-game/raw/refs/heads/main/downloads/MiniGameWindow-v0.1.2-win-x64.zip)。下载完成后，完整解压并双击 `MiniGameWindow.exe`。下载文件可用 [SHA-256 校验文件](https://github.com/p516757794/slacking-off-game/raw/refs/heads/main/downloads/MiniGameWindow-v0.1.2-win-x64.zip.sha256) 核对。
+[直接下载 Windows x64 便携版 v0.1.3](https://github.com/p516757794/slacking-off-game/raw/refs/heads/main/downloads/MiniGameWindow-v0.1.3-win-x64.zip)。下载完成后，完整解压并双击 `MiniGameWindow.exe`。下载文件可用 [SHA-256 校验文件](https://github.com/p516757794/slacking-off-game/raw/refs/heads/main/downloads/MiniGameWindow-v0.1.3-win-x64.zip.sha256) 核对。
 
 - 面向 Windows 11 x64 和 Windows 10 22H2 x64，系统已内置所需的 .NET Framework 4.8 或更高版本。
 - 首次启动会检测 Microsoft Edge WebView2 Runtime。缺失时点击「下载并安装」，小窗会从微软下载并验证安装程序的签名，随后打开安装程序。安装完成后会重新检测并继续启动。
 - 自动下载失败时，可以点击弹窗中的「微软官方下载页」手动安装。联网游戏、游戏搜索和抖音需要网络。
+
+## v0.1.3 更新
+
+- 在普通模式点开抖音视频后，可从标题栏菜单切到单卡并继续播放。滚轮沿用点开视频时的列表，上滚看上一条，下滚看下一条。切换作品后，即使视频还在加载，也可以继续换条。
+- 游戏和抖音的工具栏使用统一的灰绿色圆角样式。4399 导入页把图标、名称和添加状态放在同一张卡片内，顶部标题栏可整条拖动。
 
 ## 使用
 

@@ -223,7 +223,7 @@ namespace MiniGameWindow
             Size = new Size(440, 325);
             MinimumSize = new Size(300, 240);
             AutoScaleMode = AutoScaleMode.Dpi;
-            BackColor = Color.FromArgb(241, 244, 238);
+            BackColor = WindowCaptionBar.ToolbarBackground;
             Opacity = 0.50;
             preferencesPath = Path.Combine(appData, "WindowSettings.txt");
             LoadWindowPreferences();
@@ -250,6 +250,7 @@ namespace MiniGameWindow
             clearButton.Click += delegate { ClearGameBackground(); };
             importButton = WindowCaptionBar.CreateToolbarButton("导入4399游戏", libraryBar.BackColor);
             importButton.Dock = DockStyle.Right;
+            WindowCaptionBar.Accent(importButton);
             importButton.Width = 90;
             importButton.Click += delegate { ShowImportDialog(); };
             homeStatus = new Label
@@ -501,11 +502,11 @@ namespace MiniGameWindow
                 Image = CreateDefaultGameIcon(), TextImageRelation = TextImageRelation.ImageAboveText,
                 ImageAlign = ContentAlignment.MiddleCenter, TextAlign = ContentAlignment.MiddleCenter,
                 Font = font, FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false,
-                Cursor = Cursors.Hand, BackColor = Color.White, ForeColor = Color.FromArgb(33, 55, 42)
+                Cursor = Cursors.Hand, BackColor = WindowCaptionBar.FieldBackground, ForeColor = WindowCaptionBar.ToolbarText
             };
-            tile.FlatAppearance.BorderColor = Color.FromArgb(215, 226, 215);
-            tile.FlatAppearance.MouseOverBackColor = Color.FromArgb(232, 243, 231);
-            tile.FlatAppearance.MouseDownBackColor = Color.FromArgb(219, 236, 221);
+            tile.FlatAppearance.BorderSize = SystemInformation.HighContrast ? 1 : 0;
+            tile.FlatAppearance.MouseOverBackColor = SystemInformation.HighContrast ? SystemColors.ControlLight : Color.FromArgb(225, 238, 231);
+            tile.FlatAppearance.MouseDownBackColor = SystemInformation.HighContrast ? SystemColors.ControlDark : Color.FromArgb(206, 226, 215);
             tile.Disposed += delegate
             {
                 if (tile.Image != null)
@@ -691,26 +692,36 @@ namespace MiniGameWindow
                 layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
                 layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 33));
 
-                var searchBar = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(0, 3, 0, 3) };
+                var searchBar = new TableLayoutPanel
+                {
+                    Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(4, 2, 3, 2),
+                    BackColor = WindowCaptionBar.FieldBackground, ColumnCount = 3, RowCount = 1
+                };
+                WindowSurface.Group(searchBar);
+                searchBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96));
+                searchBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+                searchBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 78));
+                searchBar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
                 var categoryBox = new ComboBox
                 {
-                    Dock = DockStyle.Left, Width = 96, DropDownStyle = ComboBoxStyle.DropDownList,
+                    Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(2, 0, 5, 0),
+                    FlatStyle = FlatStyle.Flat, DropDownStyle = ComboBoxStyle.DropDownList,
                     AccessibleName = "游戏类型"
                 };
                 categoryBox.Items.Add("全部类型");
                 categoryBox.Items.AddRange(CatalogCategories);
                 categoryBox.SelectedIndex = 0;
-                var searchLabel = new Label
+                var searchBox = new TextBox
                 {
-                    Text = "搜索", Dock = DockStyle.Left, Width = 44, Padding = new Padding(7, 0, 0, 0),
-                    TextAlign = ContentAlignment.MiddleLeft
+                    Anchor = AnchorStyles.Left | AnchorStyles.Right, Margin = new Padding(5, 0, 6, 0),
+                    BackColor = searchBar.BackColor, ForeColor = WindowCaptionBar.ToolbarText,
+                    BorderStyle = BorderStyle.FixedSingle, AccessibleName = "搜索游戏", MaxLength = 60
                 };
-                var searchBox = new TextBox { Dock = DockStyle.Fill, AccessibleName = "搜索游戏", MaxLength = 60 };
-                var onlineSearch = new Button { Dock = DockStyle.Right, Text = "搜索4399", Width = 83 };
-                searchBar.Controls.Add(searchBox);
-                searchBar.Controls.Add(onlineSearch);
-                searchBar.Controls.Add(searchLabel);
-                searchBar.Controls.Add(categoryBox);
+                var onlineSearch = WindowCaptionBar.CreateToolbarButton("搜索4399", searchBar.BackColor);
+                WindowCaptionBar.Accent(onlineSearch);
+                searchBar.Controls.Add(categoryBox, 0, 0);
+                searchBar.Controls.Add(searchBox, 1, 0);
+                searchBar.Controls.Add(onlineSearch, 2, 0);
 
                 var status = new Label
                 {
@@ -722,9 +733,17 @@ namespace MiniGameWindow
                     Dock = DockStyle.Fill, Margin = Padding.Empty, AutoScroll = true, WrapContents = true
                 };
                 var footer = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(0, 4, 0, 0) };
-                var pasteLink = new Button { Dock = DockStyle.Left, Text = "粘贴网址", Width = 82 };
-                var loadMore = new Button { Dock = DockStyle.Left, Text = "加载更多", Width = 82 };
-                var close = new Button { Dock = DockStyle.Right, Text = "完成", Width = 70, DialogResult = DialogResult.OK };
+                var pasteLink = WindowCaptionBar.CreateToolbarButton("粘贴网址", BackColor);
+                pasteLink.Dock = DockStyle.Left;
+                pasteLink.Width = 82;
+                var loadMore = WindowCaptionBar.CreateToolbarButton("加载更多", BackColor);
+                loadMore.Dock = DockStyle.Left;
+                loadMore.Width = 82;
+                var close = WindowCaptionBar.CreateToolbarButton("完成", BackColor);
+                close.Dock = DockStyle.Right;
+                close.Width = 70;
+                close.DialogResult = DialogResult.OK;
+                WindowCaptionBar.Accent(close);
                 footer.Controls.Add(loadMore);
                 footer.Controls.Add(pasteLink);
                 footer.Controls.Add(close);
@@ -876,9 +895,14 @@ namespace MiniGameWindow
                     var cardStatus = new Label
                     {
                         Dock = DockStyle.Bottom, Height = 19, TextAlign = ContentAlignment.MiddleCenter,
-                        ForeColor = Color.FromArgb(55, 75, 62), Font = tile.Font
+                        BackColor = WindowCaptionBar.ToolbarBackground, ForeColor = WindowCaptionBar.ToolbarText, Font = tile.Font
                     };
-                    var panel = new Panel { Width = 96, Height = 91, Margin = new Padding(2) };
+                    var panel = new Panel
+                    {
+                        Width = 90, Height = 91, Margin = new Padding(3),
+                        BackColor = WindowCaptionBar.FieldBackground
+                    };
+                    WindowSurface.Group(panel);
                     panel.Controls.Add(tile);
                     panel.Controls.Add(cardStatus);
                     var card = new CatalogCard(game, tile, cardStatus);

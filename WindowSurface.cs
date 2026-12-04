@@ -3,7 +3,6 @@ namespace MiniGameWindow
     using System;
     using System.Drawing;
     using System.Drawing.Drawing2D;
-    using System.Runtime.InteropServices;
     using System.Windows.Forms;
 
     // Clip the native window to visible content. Pixel colours inside games and videos are irrelevant.
@@ -16,6 +15,36 @@ namespace MiniGameWindow
         private readonly Func<bool> watchOnly;
         private readonly FlowLayoutPanel list;
         private bool queued;
+        private static readonly object groupedSurface = new object();
+
+        // Only the marked control's own footprint is painted. Gaps between groups stay clear.
+        internal static void Group(Control control)
+        {
+            control.Tag = groupedSurface;
+        }
+
+        private static void AddGroup(Rectangle bounds, Rectangle clip, Region result)
+        {
+            int diameter = Math.Min(12, Math.Min(bounds.Width, bounds.Height));
+            if (diameter < 2)
+            {
+                result.Union(Rectangle.Intersect(bounds, clip));
+                return;
+            }
+            using (var shape = new GraphicsPath())
+            {
+                shape.AddArc(bounds.Left, bounds.Top, diameter, diameter, 180, 90);
+                shape.AddArc(bounds.Right - diameter, bounds.Top, diameter, diameter, 270, 90);
+                shape.AddArc(bounds.Right - diameter, bounds.Bottom - diameter, diameter, diameter, 0, 90);
+                shape.AddArc(bounds.Left, bounds.Bottom - diameter, diameter, diameter, 90, 90);
+                shape.CloseFigure();
+                using (var part = new Region(shape))
+                {
+                    part.Intersect(clip);
+                    result.Union(part);
+                }
+            }
+        }
 
         internal WindowSurface(Form window, ResizeFrame input, Control toolbar = null,
             Control caption = null, Func<bool> watchOnly = null, FlowLayoutPanel list = null)
@@ -124,6 +153,11 @@ namespace MiniGameWindow
             bounds.Offset(origin);
             Rectangle visible = Rectangle.Intersect(bounds, clip);
             if (visible.Width <= 0 || visible.Height <= 0) return;
+            if (c is Button || Object.ReferenceEquals(c.Tag, groupedSurface))
+            {
+                AddGroup(bounds, visible, result);
+                return;
+            }
             if (!IsLayout(c))
             {
                 var label = c as Label;
@@ -142,32 +176,6 @@ namespace MiniGameWindow
             foreach (Control child in c.Controls) Collect(child, bounds.Location, visible, result);
         }
 
-        [StructLayout(LayoutKind.Sequential)]
-        private struct NativeRect { internal int Left, Top, Right, Bottom; }
-
-        [DllImport("dwmapi.dll")]
-        private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out NativeRect rect, int size);
-
-        // Native import dialogs keep their title, system icon and close button.
-        private void NativeCaption(Region surface, Rectangle band)
-        {
-            if (band.Height <= 0) return;
-            Size text = TextRenderer.MeasureText(window.Text, SystemFonts.CaptionFont);
-            int leftWidth = Math.Min(band.Width, text.Width + SystemInformation.SmallIconSize.Width + band.Height);
-            surface.Union(new Rectangle(band.Left, band.Top, leftWidth, band.Height));
-            NativeRect buttons;
-            Rectangle close;
-            if (DwmGetWindowAttribute(window.Handle, 5, out buttons, Marshal.SizeOf(typeof(NativeRect))) == 0 &&
-                buttons.Right > buttons.Left && buttons.Bottom > buttons.Top)
-                close = Rectangle.FromLTRB(buttons.Left, buttons.Top, buttons.Right, buttons.Bottom);
-            else
-            {
-                int width = Math.Min(band.Width, SystemInformation.CaptionButtonSize.Width + band.Height / 2);
-                close = new Rectangle(band.Right - width, band.Top, width, band.Height);
-            }
-            surface.Union(Rectangle.Intersect(band, close));
-        }
-
         private void Apply()
         {
             Point client = window.PointToScreen(Point.Empty);
@@ -183,7 +191,8 @@ namespace MiniGameWindow
                 if (toolbar == null)
                 {
                     drag = hover = new Rectangle(0, 0, window.Width, Math.Max(0, client.Y));
-                    NativeCaption(surface, drag);
+                    // Keep the native title and floating close icon on a continuous band.
+                    AddGroup(drag, drag, surface);
                 }
                 else
                 {

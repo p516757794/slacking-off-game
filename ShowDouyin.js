@@ -503,7 +503,8 @@
         function notifyReady() {
             if (!ready) { ready = true; bridge.postMessage("mini-card:ready"); }
         }
-        bindCardWheel(() => ownsCard() && selected && selected.isConnected && !visibleDialog(), sign => bridge.postMessage(sign > 0 ? "mini-card:next" : "mini-card:previous"));
+        // Scrolling belongs to the selected work even while its media element is being replaced.
+        bindCardWheel(() => ownsCard() && !visibleDialog(), sign => bridge.postMessage(sign > 0 ? "mini-card:next" : "mini-card:previous"));
         function reportIfStillFailed(video) {
             if (video !== selected || failureTimer !== undefined || failureSent || !ownsCard() ||
                 document.hidden || waitingForInput || pausedByUser || pausedByHost) return;
@@ -707,9 +708,9 @@
     }
 
     function singleCardList(bridge) {
-        const cardBox = '.discover-video-card-item,.search-result-card,[id^="waterfall_item"],[data-e2e="video-card"]';
+        const cardBox = '.discover-video-card-item,.search-result-card,[id^="waterfall_item"],[data-e2e="video-card"],[data-e2e="user-post-list-item"]';
         const videoLinks = 'a[href*="/video/"],a[href*="/note/"],a[href*="modal_id="]';
-        const idAttrs = ["data-e2e-vid","data-aweme-id","data-video-id","data-item-id","data-vid"];
+        const idAttrs = ["data-e2e-vid","data-aweme-id","data-video-id","data-item-id","data-vid","data-awemeid","data-videoid"];
         const idSelector = idAttrs.map(name => "[" + name + "]").join(",");
         const cardSelector = [cardBox,videoLinks,idSelector].join(",");
         const browseLists = '#search-result-container,.jingxuan-scroll-element,.jingxuanFeedList,' +
@@ -802,7 +803,7 @@
         }
         // Transfer a click to exactly one navigation. Bind its queue on arrival, even if the
         // user watches for a while before selecting single-card mode.
-        let clickTicket, ticketRoot, visit = location.href, visitId = routeVideoId();
+        let clickTicket, ticketRoot, clickedPreview, visit = location.href, visitId = routeVideoId();
         function takeTicket() {
             try {
                 const value = sessionStorage.getItem(storageKey);
@@ -842,6 +843,22 @@
             }
             return {root, list:{kind, url:address, anchor:id, items, collectionKey}};
         }
+        // Navigation can be initiated by an overlay rather than the thumbnail itself.
+        // Recover a queue only when the destination is actually present in that list.
+        function listedDestination(id) {
+            if (!/^\d{6,22}$/.test(id)) return null;
+            const kind = routeKind(listUrl());
+            if (!kind || isDetail()) return null;
+            for (const root of document.querySelectorAll([collectionLists, authorLists,
+                    kind === "browse" ? browseLists : ""].filter(Boolean).join(","))) {
+                const collection = root.matches(collectionLists) ? root : null;
+                const author = root.matches(authorLists) ? root : null;
+                if ((collection || author) && root.closest(unrelated)) continue;
+                const row = sourceRows(root, collection ? "collection" : author ? "author" : kind).get(id);
+                if (row) return clickedList(row.card, id, collection, author);
+            }
+            return null;
+        }
         function selectedSource(id) {
             if (!id) return null;
             const markers = '[aria-current]:not([aria-current="false"]),[aria-selected="true"],[data-active="true"],[data-playing="true"]';
@@ -873,6 +890,21 @@
             if (!id && (!picked.root || picked.list.items.length < 2)) return;
             ticketRoot = picked.root;
             clickTicket = {from:location.href, when:Date.now(), list:picked.list};
+            clickedPreview = {address:location.href, node:item ? item.card : node, picked};
+        }
+        function adoptPlayingPreview() {
+            if (isDetail() || hasListPreview() || !clickedPreview || clickedPreview.address !== location.href) return;
+            const {node, picked} = clickedPreview;
+            if (!node.isConnected) return;
+            const video = node.querySelector("video");
+            if (!video || video.paused || video.ended || !video.getClientRects().length) return;
+            const item = cardInfo(node);
+            if (!item || !item.id || (picked.list.anchor && picked.list.anchor !== item.id)) return;
+            const list = picked.list.anchor ? picked.list :
+                clickedList(node, item.id, node.closest(collectionLists), node.closest(authorLists)).list;
+            attachSource({list}, picked.root);
+            inlineVideo = video;
+            inlineUrl = location.href;
         }
         // Some clickable cards expose the work ID only when their detail address opens.
         function bindClick(ticket, id) {
@@ -903,20 +935,33 @@
         function arrived(traversal = false) {
             if (!traversal && visit === location.href) return;
             if (traversal) { detailRoute = ""; pending = false; clearTimeout(pendingTimer); queue(); }
+            clickedPreview = null;
             const previous = visit, previousId = visitId;
             visit = location.href; visitId = routeVideoId();
             const clicked = !traversal && clickTicket && clickTicket.from === previous && bindClick(clickTicket, visitId);
             if (clicked) attachSource(clickTicket, ticketRoot);
-            else if (traversal || !visitId || previousId !== visitId || new URL(previous).pathname !== location.pathname)
+            else if (traversal || !visitId || previousId !== visitId)
                 attachSource(null, null);
             clickTicket = ticketRoot = null;
             takeTicket();
         }
-        window.miniWindowConfirmLink = address => {
-            const target = new URL(address);
-            if (target.origin === location.origin && clickTicket && clickTicket.from === location.href &&
-                bindClick(clickTicket, routeVideoId(target))) clickTicket.to = target.href;
-        };
+        function confirmDestination(target) {
+            if (target.origin !== location.origin) return false;
+            const id = routeVideoId(target);
+            if (!id) return false;
+            if (!clickTicket || clickTicket.from !== location.href || !bindClick(clickTicket, id)) {
+                // A modal can be replaced by a full document for the very same playing work.
+                const picked = source && source.anchor === id && routeVideoId() === id
+                    ? {root:sourceRoot, list:source} : listedDestination(id);
+                if (!picked) return false;
+                ticketRoot = picked.root;
+                clickTicket = {from:location.href, when:Date.now(), list:picked.list};
+            }
+            clickTicket.to = target.href;
+            writeTicket(clickTicket);
+            return true;
+        }
+        window.miniWindowConfirmLink = address => confirmDestination(new URL(address));
         window.addEventListener("pointerdown", remember, true);
         window.addEventListener("click", remember, true);
         if (window.navigation) {
@@ -926,12 +971,10 @@
                     clickTicket = ticketRoot = null;
                     attachSource(null, null);
                     takeTicket();
-                } else if (target.origin === location.origin && clickTicket && clickTicket.from === location.href &&
-                        bindClick(clickTicket, routeVideoId(target))) {
+                } else if (confirmDestination(target)) {
                     const ticket = clickTicket;
-                    ticket.to = target.href;
                     event.signal.addEventListener("abort", () => {
-                        if (clickTicket === ticket) clickTicket = ticketRoot = null;
+                        if (clickTicket === ticket) { clickTicket = ticketRoot = null; takeTicket(); }
                     }, {once:true});
                 } else {
                     clickTicket = ticketRoot = null;
@@ -949,7 +992,8 @@
         const delivered = takeTicket();
         const navigationEntry = performance.getEntriesByType("navigation")[0];
         if (delivered && (!navigationEntry || navigationEntry.type === "navigate") &&
-            (delivered.to === visit || (!delivered.to && document.referrer && delivered.from === document.referrer)) &&
+            ((delivered.to && routeVideoId(new URL(delivered.to, location.href)) === visitId) ||
+                (!delivered.to && document.referrer && delivered.from === document.referrer)) &&
             bindClick(delivered, visitId)) {
             attachSource(delivered, null);
         }
@@ -959,7 +1003,7 @@
             if ((!source || source.anchor !== id) && hasListPreview() && id) {
                 const node = inlineVideo.closest(itemSelector);
                 if (node) {
-                    const picked = clickedList(node, id, node.closest(collectionLists));
+                    const picked = clickedList(node, id, node.closest(collectionLists), node.closest(authorLists));
                     source = picked.list;
                     sourceRoot = picked.root;
                 }
@@ -1145,7 +1189,7 @@
             if (!id) {
                 const data = node.closest(idSelector) || card.querySelector(idSelector);
                 id = (data && idAttrs.map(name => data.getAttribute(name)).find(value => /^\d{6,22}$/.test(value))) ||
-                    (card.id.match(/^waterfall_item[_-](\d{6,22})$/) || [])[1] || "";
+                    (card.id.match(/^waterfall_item[_-]?(\d{6,22})$/) || [])[1] || "";
             }
             if (!/^\d{6,22}$/.test(id)) return null;
             const pic = card.querySelector('img:not([class*="avatar"])'), video = card.querySelector("video");
@@ -1383,6 +1427,7 @@
             if (message.startsWith("mini-card:on:") && !enabled) {
                 enabled = true;
                 preferred = message.slice("mini-card:on:".length);
+                adoptPlayingPreview();
                 // List startup stays on a cover; switching an open detail keeps its existing media clock.
                 if (!isDetail() && !hasListPreview() && routeKind(listUrl()) === "browse") showCovers();
                 observer = new MutationObserver(queue);

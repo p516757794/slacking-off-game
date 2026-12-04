@@ -176,13 +176,13 @@ namespace MiniGameWindow
             toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 82));
             toolbar.RowStyles.Add(new RowStyle(SizeType.Absolute, 25));
 
-            var searchBackground = SystemInformation.HighContrast
-                ? SystemColors.Window : Color.FromArgb(247, 244, 239);
+            var searchBackground = WindowCaptionBar.FieldBackground;
             var searchField = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill, Margin = new Padding(0, 0, 6, 0), BackColor = searchBackground,
                 ColumnCount = 2, RowCount = 1
             };
+            WindowSurface.Group(searchField);
             searchField.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             searchField.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 27));
             searchField.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -214,11 +214,12 @@ namespace MiniGameWindow
             login = WindowCaptionBar.CreateToolbarButton("µÇÂ¼¶¶Òô", toolbar.BackColor);
             login.Enabled = false;
             login.Click += OpenLogin;
-            var account = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+            var account = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = toolbar.BackColor };
+            WindowSurface.Group(account);
             accountName = new Label
             {
                 Dock = DockStyle.Fill, Visible = false, AutoEllipsis = true, UseMnemonic = false,
-                Padding = new Padding(3, 0, 4, 0), TextAlign = ContentAlignment.MiddleRight,
+                Padding = new Padding(4, 0, 4, 0), TextAlign = ContentAlignment.MiddleCenter,
                 ForeColor = WindowCaptionBar.ToolbarText
             };
             account.Controls.Add(login);

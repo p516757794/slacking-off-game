@@ -11,13 +11,29 @@ namespace MiniGameWindow
         private const int CaptionHit = 2;
         private const int CaptionLeftButtonDown = 0x00A1;
         private static readonly Color CaptionBackground = SystemInformation.HighContrast
-            ? SystemColors.Control : Color.FromArgb(222, 217, 210);
+            ? SystemColors.Control : Color.FromArgb(222, 231, 228);
         private static readonly Color HoverBackground = SystemInformation.HighContrast
-            ? SystemColors.ControlLight : Color.FromArgb(208, 201, 191);
+            ? SystemColors.ControlLight : Color.FromArgb(207, 225, 218);
         internal static readonly Color ToolbarBackground = SystemInformation.HighContrast
-            ? SystemColors.Control : Color.FromArgb(235, 231, 224);
+            ? SystemColors.Control : Color.FromArgb(239, 244, 241);
         internal static readonly Color ToolbarText = SystemInformation.HighContrast
-            ? SystemColors.ControlText : Color.FromArgb(42, 37, 33);
+            ? SystemColors.ControlText : Color.FromArgb(29, 50, 44);
+
+        internal static readonly Color FieldBackground = SystemInformation.HighContrast
+            ? SystemColors.Window : Color.FromArgb(250, 252, 250);
+        internal static readonly Color ActionBackground = SystemInformation.HighContrast
+            ? SystemColors.Highlight : Color.FromArgb(46, 87, 72);
+        internal static readonly Color ActionText = SystemInformation.HighContrast
+            ? SystemColors.HighlightText : Color.White;
+
+        internal static void Accent(Button button)
+        {
+            button.BackColor = ActionBackground;
+            button.ForeColor = ActionText;
+            button.FlatAppearance.MouseOverBackColor = SystemInformation.HighContrast
+                ? SystemColors.Highlight : Color.FromArgb(56, 104, 86);
+            button.FlatAppearance.MouseDownBackColor = ActionBackground;
+        }
 
         private readonly Form owner;
         private readonly Button backButton;
@@ -52,6 +68,7 @@ namespace MiniGameWindow
             backButton.MinimumSize = new Size(28, 0);
             backButton.AccessibleName = "∑µªÿ¡–±Ì";
             switchButton = CreateCaptionButton(String.Empty, switchWindow);
+            Accent(switchButton);
             var dragArea = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
 
             opacitySlider = new OpacitySlider(setOpacity)
@@ -59,6 +76,7 @@ namespace MiniGameWindow
                 Dock = DockStyle.Fill, Margin = new Padding(2, 2, 3, 2),
                 BackColor = BackColor, ForeColor = ForeColor
             };
+            WindowSurface.Group(opacitySlider);
             captionTip = new ToolTip();
             Disposed += delegate { captionTip.Dispose(); };
             captionTip.SetToolTip(backButton, backButton.AccessibleName);
@@ -575,9 +593,9 @@ namespace MiniGameWindow
                 Graphics graphics = args.Graphics;
                 graphics.SmoothingMode = SmoothingMode.AntiAlias;
                 Color trackColor = SystemInformation.HighContrast
-                    ? SystemColors.ControlDarkDark : Color.FromArgb(145, 132, 120);
+                    ? SystemColors.ControlDarkDark : Color.FromArgb(157, 177, 168);
                 Color fillColor = SystemInformation.HighContrast
-                    ? SystemColors.Highlight : Color.FromArgb(85, 70, 58);
+                    ? SystemColors.Highlight : Color.FromArgb(43, 103, 83);
                 using (var track = new Pen(trackColor, 2))
                 using (var fill = new Pen(fillColor, 2))
                 using (var border = new Pen(ForeColor))
