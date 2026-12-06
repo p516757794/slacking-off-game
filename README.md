@@ -4,11 +4,15 @@
 
 ## 下载与运行
 
-[直接下载 Windows x64 便携版 v0.1.3](https://github.com/p516757794/slacking-off-game/raw/refs/heads/main/downloads/MiniGameWindow-v0.1.3-win-x64.zip)。下载完成后，完整解压并双击 `MiniGameWindow.exe`。下载文件可用 [SHA-256 校验文件](https://github.com/p516757794/slacking-off-game/raw/refs/heads/main/downloads/MiniGameWindow-v0.1.3-win-x64.zip.sha256) 核对。
+[直接下载 Windows x64 便携版 v0.1.4](https://github.com/p516757794/slacking-off-game/raw/refs/heads/main/downloads/MiniGameWindow-v0.1.4-win-x64.zip)。下载完成后，完整解压并双击 `MiniGameWindow.exe`。下载文件可用 [SHA-256 校验文件](https://github.com/p516757794/slacking-off-game/raw/refs/heads/main/downloads/MiniGameWindow-v0.1.4-win-x64.zip.sha256) 核对。
 
 - 面向 Windows 11 x64 和 Windows 10 22H2 x64，系统已内置所需的 .NET Framework 4.8 或更高版本。
 - 首次启动会检测 Microsoft Edge WebView2 Runtime。缺失时点击「下载并安装」，小窗会从微软下载并验证安装程序的签名，随后打开安装程序。安装完成后会重新检测并继续启动。
 - 自动下载失败时，可以点击弹窗中的「微软官方下载页」手动安装。联网游戏、游戏搜索和抖音需要网络。
+
+## v0.1.4 更新
+
+- 搜索 4399 遇到 HTTP 503 时自动重试，最多重试 3 次。搜索仍失败时可再次搜索，或通过「粘贴网址」导入游戏。
 
 ## v0.1.3 更新
 

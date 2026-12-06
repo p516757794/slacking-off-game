@@ -34,6 +34,8 @@ namespace MiniGameWindow
         private const int FirstCatalogPage = 2;
         private const int CatalogBatchSize = 30;
         private const string SearchPageAddress = "https://so2.4399.com/search/search.php?sort=rel&k=";
+        private const int SearchRetryCount = 3;
+        private const int SearchRetryDelayMs = 500;
         private const string Login4399Address = "https://my.4399.com/account/login";
         private const string LoginRequiredText = "ÇëµÇÂ¼4399";
         private const string BlankPageAddress = "about:blank";
@@ -1228,7 +1230,7 @@ namespace MiniGameWindow
                     address = GameSiteOrigin.TrimEnd('/') + category.PagePath(page);
                 else
                     address = CatalogPageAddress + pageNumber + ".htm";
-                string html = Download4399Document(address);
+                string html = searching ? Download4399SearchPage(address, cancellation) : Download4399Document(address);
                 cancellation.ThrowIfCancellationRequested();
 
                 var rows = ReadCatalogCandidates(html, searching, category);
@@ -1244,6 +1246,28 @@ namespace MiniGameWindow
 
             var ids = new HashSet<string>();
             return new CatalogBatch(candidates.Where(candidate => ids.Add(candidate.Id)).ToArray(), page, pending);
+        }
+
+        private static string Download4399SearchPage(string address, CancellationToken cancellation)
+        {
+            for (int retry = 0; ; retry++)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                try
+                {
+                    return Download4399Document(address);
+                }
+                catch (WebException error)
+                {
+                    var response = error.Response as HttpWebResponse;
+                    if (response == null || response.StatusCode != HttpStatusCode.ServiceUnavailable || retry == SearchRetryCount)
+                        throw;
+
+                    response.Close();
+                    if (cancellation.WaitHandle.WaitOne(SearchRetryDelayMs * (retry + 1)))
+                        cancellation.ThrowIfCancellationRequested();
+                }
+            }
         }
 
         private static List<GameEntry> ReadCatalogCandidates(string html, bool searching, CatalogCategory category)
