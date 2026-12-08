@@ -4,7 +4,7 @@
 
 ## 下载与运行
 
-[直接下载 Windows x64 便携版 v0.1.6](https://github.com/p516757794/slacking-off-game/releases/download/v0.1.6/MiniGameWindow-v0.1.6-win-x64.zip)。下载完成后，完整解压并双击 `MiniGameWindow.exe`。下载文件可用 [SHA-256 校验文件](https://github.com/p516757794/slacking-off-game/releases/download/v0.1.6/MiniGameWindow-v0.1.6-win-x64.zip.sha256) 核对。
+[直接下载 Windows x64 便携版 v0.1.7](https://github.com/p516757794/slacking-off-game/releases/download/v0.1.7/MiniGameWindow-v0.1.7-win-x64.zip)。下载完成后，完整解压并双击 `MiniGameWindow.exe`。下载文件可用 [SHA-256 校验文件](https://github.com/p516757794/slacking-off-game/releases/download/v0.1.7/MiniGameWindow-v0.1.7-win-x64.zip.sha256) 核对。
 
 - 面向 Windows 11 x64 和 Windows 10 22H2 x64，系统已内置所需的 .NET Framework 4.8 或更高版本。
 - 首次启动会检测 Microsoft Edge WebView2 Runtime。缺失时点击「下载并安装」，小窗会从微软下载并验证安装程序的签名，随后打开安装程序。安装完成后会重新检测并继续启动。
@@ -18,7 +18,12 @@
 
 通过 `启动游戏小窗.cmd` 运行的源码版也支持检查版本和保存新版便携 ZIP，完整解压后运行其中的 `MiniGameWindow.exe`。自动替换和重启用于 EXE 便携版。
 
-v0.1.5 及更早版本的用户需要先手动下载并解压 v0.1.6。此后可在小窗内获取更新。维护者发布正式 GitHub Release，并上传完整的 Windows ZIP 和同名 `.sha256` 附件后，客户端才会提示新版本。
+v0.1.5 及更早版本的用户需要先手动下载并解压当前便携版。此后可在小窗内获取更新。维护者发布正式 GitHub Release，并上传完整的 Windows ZIP 和同名 `.sha256` 附件后，客户端才会提示新版本。
+
+## v0.1.7 更新
+
+- 修复关闭小窗时更新模块被重复释放，导致弹出 CancellationTokenSource 已释放错误的问题。
+- 更新请求使用预先保存的取消令牌，关闭后不再读取已释放的取消源；尚未完成的请求按取消处理。
 
 ## v0.1.6 更新
 

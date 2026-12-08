@@ -30,6 +30,7 @@ namespace MiniGameWindow
         private DateTime lastCheckUtc;
         private DateTime apiRetryUtc;
         private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
+        private readonly CancellationToken lifetimeToken;
         private readonly List<ToolStripMenuItem> checks = new List<ToolStripMenuItem>();
         private readonly List<ToolStripMenuItem> startupChoices = new List<ToolStripMenuItem>();
         private bool startupCheck = true;
@@ -38,6 +39,7 @@ namespace MiniGameWindow
 
         internal AppUpdater(Form owner, string folder)
         {
+            lifetimeToken = lifetime.Token;
             this.owner = owner;
             this.folder = Path.GetDirectoryName(Path.Combine(Path.GetFullPath(folder), "MiniGameWindow.exe"));
             settingsPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -216,6 +218,7 @@ namespace MiniGameWindow
 
         private async Task<Release> GetLatestReleaseAsync()
         {
+            lifetimeToken.ThrowIfCancellationRequested();
             using (var client = CreateClient(true))
             {
                 if (DateTime.UtcNow >= apiRetryUtc)
@@ -223,7 +226,7 @@ namespace MiniGameWindow
                     try
                     {
                         using (var response = await client.GetAsync("https://api.github.com/repos/" +
-                            Repository + "/releases/latest", lifetime.Token))
+                            Repository + "/releases/latest", lifetimeToken))
                         {
                             if (response.StatusCode == HttpStatusCode.NotFound) return null;
                             if (response.StatusCode == HttpStatusCode.Forbidden || (int)response.StatusCode == 429)
@@ -239,13 +242,13 @@ namespace MiniGameWindow
                     catch (HttpRequestException) { }
                     catch (OperationCanceledException)
                     {
-                        if (lifetime.IsCancellationRequested) throw;
+                        if (lifetimeToken.IsCancellationRequested) throw;
                     }
                 }
-                lifetime.Token.ThrowIfCancellationRequested();
+                lifetimeToken.ThrowIfCancellationRequested();
                 // The public latest redirect does not consume the REST API quota.
                 using (var response = await client.GetAsync("https://github.com/" + Repository +
-                    "/releases/latest", lifetime.Token))
+                    "/releases/latest", lifetimeToken))
                 {
                     Uri address = response.RequestMessage.RequestUri;
                     string root = "/" + Repository + "/releases";
@@ -404,9 +407,10 @@ namespace MiniGameWindow
 
         public void Dispose()
         {
+            if (disposed) return;
             disposed = true;
-            lifetime.Cancel();
-            lifetime.Dispose();
+            try { lifetime.Cancel(); }
+            finally { lifetime.Dispose(); }
         }
 
         private sealed class UpdateDialog : Form
@@ -494,7 +498,7 @@ namespace MiniGameWindow
                 {
                     Directory.CreateDirectory(stage);
                     string archive = Path.Combine(stage, package.Name);
-                    using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancel.Token, updater.lifetime.Token))
+                    using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancel.Token, updater.lifetimeToken))
                     using (var client = CreateClient())
                     {
                         linked.CancelAfter(TimeSpan.FromMinutes(5));
