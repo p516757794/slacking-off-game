@@ -150,12 +150,15 @@ namespace MiniGameWindow
         private string requestedPageAddress;
         private string loadedPageAddress;
         private string loadedFlashAsset;
+        private readonly HashSet<string> resolvedGamePages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private ulong? navigationId;
         private WebView2 browser;
         private bool loginOpenedManually;
         private WindowShortcuts shortcuts;
         private Keys shortcutBinding = ShortcutChoices[0];
         private readonly NotifyIcon tray;
+        private readonly AppUpdater updater;
+        private readonly ContextMenuStrip trayMenu;
         private readonly System.Windows.Forms.Timer chromeTimer;
         private readonly Panel libraryBar;
         private const int RevealDelayMs = 167;
@@ -459,6 +462,14 @@ namespace MiniGameWindow
             }
             opacityMenu.Items.Add(bindings);
             tray = new NotifyIcon { Text = "游戏小窗 · 点击恢复", Icon = SystemIcons.Application };
+            updater = new AppUpdater(this, folder);
+            updater.AddMenu(opacityMenu, delegate { });
+            trayMenu = new ContextMenuStrip();
+            trayMenu.Items.Add("恢复小窗", null, delegate { RestoreFromTray(); });
+            updater.AddMenu(trayMenu, delegate { RestoreFromTray(); });
+            trayMenu.Items.Add(new ToolStripSeparator());
+            trayMenu.Items.Add("退出", null, delegate { Close(); });
+            tray.ContextMenuStrip = trayMenu;
             tray.MouseClick += delegate(object sender, MouseEventArgs e)
             {
                 if (e.Button == MouseButtons.Left) RestoreFromTray();
@@ -467,7 +478,7 @@ namespace MiniGameWindow
             chromeTimer.Tick += delegate { UpdateChrome(); };
             ResizeEnd += delegate { SaveWindowPreferences(); };
             FormClosing += delegate { SaveWindowPreferences(); };
-            Disposed += delegate { watchHandle.Dispose(); dragGlove.Dispose(); cornerClose.Dispose(); if (resizeFrame != null) resizeFrame.Dispose(); chromeTimer.Dispose(); tray.Dispose(); opacityMenu.Dispose(); };
+            Disposed += delegate { watchHandle.Dispose(); dragGlove.Dispose(); cornerClose.Dispose(); if (resizeFrame != null) resizeFrame.Dispose(); chromeTimer.Dispose(); updater.Dispose(); tray.Dispose(); trayMenu.Dispose(); opacityMenu.Dispose(); };
             captionBar = new WindowCaptionBar(this, GoBack, SwitchWindow,
                 SetWindowOpacity, position => opacityMenu.Show(position), initialOpacity);
             chromeHost = new Panel
@@ -2002,17 +2013,57 @@ namespace MiniGameWindow
                 if (!gamePageOpen || showingDouyin || requestedPageAddress == null)
                     return;
 
-                if (loadedPageAddress != requestedPageAddress)
+                if (loadedPageAddress == requestedPageAddress && browser.Visible &&
+                    WindowState != FormWindowState.Minimized)
+                    browser.Focus();
+
+                while (loadedPageAddress != requestedPageAddress)
                 {
+                    var gameButton = selectedHomeButton;
+                    var game = gameButton == null ? null : gameButton.Tag as GameEntry;
+                    string requestedAddress = requestedPageAddress;
+                    var activeBrowser = browser;
+                    if (game != null && game.Address == requestedAddress && game.FlashAsset == null &&
+                        !resolvedGamePages.Contains(game.Page))
+                    {
+                        GameEntry resolved = null;
+                        try
+                        {
+                            // Older lists can lack both the play-page suffix and the Flash asset column.
+                            resolved = await Task.Run(() => Read4399Game(game.Page));
+                        }
+                        catch (WebException)
+                        {
+                            // Keep the saved entry usable when the metadata request fails.
+                        }
+                        catch (InvalidDataException)
+                        {
+                            // A page outside the recognized templates can still use its saved entry.
+                        }
+
+                        if (IsDisposed || Disposing || !gamePageOpen || showingDouyin ||
+                            requestedPageAddress == null || browser != activeBrowser)
+                            return;
+                        if (requestedPageAddress != requestedAddress || selectedHomeButton != gameButton)
+                            continue;
+
+                        if (resolved != null)
+                        {
+                            var current = (GameEntry)gameButton.Tag;
+                            game = new GameEntry(current.Caption, resolved.Page, current.Keywords,
+                                current.Thumbnail ?? resolved.Thumbnail, current.IsPinned, resolved.FlashAsset);
+                            if (gameListReadable && (game.Page != current.Page || game.FlashAsset != current.FlashAsset))
+                                SaveGameList(games.Select(entry => entry.Id == game.Id ? game : entry).ToList(), this, false);
+                            gameButton.Tag = game;
+                            resolvedGamePages.Add(game.Page);
+                            requestedPageAddress = game.Address;
+                        }
+                    }
+
                     navigationId = null;
                     loadedPageAddress = requestedPageAddress;
-                    var game = selectedHomeButton.Tag as GameEntry;
                     loadedFlashAsset = game != null && game.Address == loadedPageAddress ? game.FlashAsset : null;
                     browser.CoreWebView2.Navigate(loadedPageAddress);
-                }
-                else if (browser.Visible && WindowState != FormWindowState.Minimized)
-                {
-                    browser.Focus();
                 }
             }
             catch (Exception error)
@@ -2044,9 +2095,9 @@ namespace MiniGameWindow
 
         private void RegisterFlashPlayer(CoreWebView2 core, string script)
         {
-            core.AddWebResourceRequestedFilter(LegacyFlashCheckAddress, CoreWebView2WebResourceContext.Script,
+            core.AddWebResourceRequestedFilter(LegacyFlashCheckAddress + "*", CoreWebView2WebResourceContext.Script,
                 CoreWebView2WebResourceRequestSourceKinds.Document);
-            core.AddWebResourceRequestedFilter(StandaloneFlashCheckAddress, CoreWebView2WebResourceContext.Script,
+            core.AddWebResourceRequestedFilter(StandaloneFlashCheckAddress + "*", CoreWebView2WebResourceContext.Script,
                 CoreWebView2WebResourceRequestSourceKinds.Document);
             core.AddWebResourceRequestedFilter("https://*.4399.com/4399swf/upload_swf/*" + FlashFrameSuffix,
                 CoreWebView2WebResourceContext.Document, CoreWebView2WebResourceRequestSourceKinds.Document);
@@ -2057,10 +2108,17 @@ namespace MiniGameWindow
                     return;
 
                 string referer = args.Request.Headers.GetHeader("Referer");
-                bool isLegacyCheck = args.Request.Uri == LegacyFlashCheckAddress ||
-                    (args.Request.Uri == StandaloneFlashCheckAddress &&
+                Uri requestUri;
+                if (!Uri.TryCreate(args.Request.Uri, UriKind.Absolute, out requestUri))
+                    return;
+                string scriptAddress = requestUri.GetLeftPart(UriPartial.Path);
+                bool isLegacyCheck = scriptAddress == LegacyFlashCheckAddress ||
+                    (scriptAddress == StandaloneFlashCheckAddress &&
                      asset.EndsWith("/game1.htm", StringComparison.OrdinalIgnoreCase));
-                if (isLegacyCheck && referer == loadedPageAddress)
+                string assetOrigin = new Uri(asset).GetLeftPart(UriPartial.Authority) + "/";
+                bool isGameReferer = referer == loadedPageAddress || referer == GameSiteOrigin ||
+                    referer == asset || referer == assetOrigin;
+                if (isLegacyCheck && isGameReferer)
                 {
                     // The obsolete plugin probe replaces the player even when Ruffle is available.
                     args.Response = core.Environment.CreateWebResourceResponse(new MemoryStream(), 200, "OK",
@@ -2912,6 +2970,7 @@ namespace MiniGameWindow
             if (shortcuts != null && !shortcuts.IsRegistered)
                 MessageBox.Show(this, "快捷键注册失败。你仍可用标题栏和任务栏折叠、展开窗口。",
                     Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            updater.CheckOnStartup();
             await Check4399Login();
         }
 

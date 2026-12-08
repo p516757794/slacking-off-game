@@ -4,11 +4,28 @@
 
 ## 下载与运行
 
-[直接下载 Windows x64 便携版 v0.1.5](https://github.com/p516757794/slacking-off-game/raw/refs/heads/main/downloads/MiniGameWindow-v0.1.5-win-x64.zip)。下载完成后，完整解压并双击 `MiniGameWindow.exe`。下载文件可用 [SHA-256 校验文件](https://github.com/p516757794/slacking-off-game/raw/refs/heads/main/downloads/MiniGameWindow-v0.1.5-win-x64.zip.sha256) 核对。
+[直接下载 Windows x64 便携版 v0.1.6](https://github.com/p516757794/slacking-off-game/releases/download/v0.1.6/MiniGameWindow-v0.1.6-win-x64.zip)。下载完成后，完整解压并双击 `MiniGameWindow.exe`。下载文件可用 [SHA-256 校验文件](https://github.com/p516757794/slacking-off-game/releases/download/v0.1.6/MiniGameWindow-v0.1.6-win-x64.zip.sha256) 核对。
 
 - 面向 Windows 11 x64 和 Windows 10 22H2 x64，系统已内置所需的 .NET Framework 4.8 或更高版本。
 - 首次启动会检测 Microsoft Edge WebView2 Runtime。缺失时点击「下载并安装」，小窗会从微软下载并验证安装程序的签名，随后打开安装程序。安装完成后会重新检测并继续启动。
 - 自动下载失败时，可以点击弹窗中的「微软官方下载页」手动安装。联网游戏、游戏搜索和抖音需要网络。
+
+## 检查更新
+
+标题栏右键菜单和托盘右键菜单提供「检查更新」，菜单同时显示当前版本。默认启动时检查，自动检查最多每 6 小时进行一次，可通过「启动时检查更新」关闭并记住选择；手动检查不受这个间隔限制。GitHub 接口限流或暂时不可用时，改从公开发布页检查；限流期间记住接口恢复时间，避免重复请求。启动检查失败时保持安静，手动检查会显示具体错误；尚无正式 Release 时会明确提示未发布版本，窗口已收起时通过菜单标记发现的新版本。
+
+发现新版后可以查看更新说明并下载，窗口内显示下载进度。便携版会校验 ZIP 的 SHA-256、包内文件清单及程序版本，再询问是否退出并重启更新。独立更新程序等待旧进程退出，备份并替换清单中的程序文件，失败时尝试恢复，最后重新打开小窗。游戏列表、账号登录状态和窗口设置继续存放在原个人数据目录。更新日志和恢复备份位于 `%LOCALAPPDATA%\MiniGameWindow\Updates` 下对应的更新目录。
+
+通过 `启动游戏小窗.cmd` 运行的源码版也支持检查版本和保存新版便携 ZIP，完整解压后运行其中的 `MiniGameWindow.exe`。自动替换和重启用于 EXE 便携版。
+
+v0.1.5 及更早版本的用户需要先手动下载并解压 v0.1.6。此后可在小窗内获取更新。维护者发布正式 GitHub Release，并上传完整的 Windows ZIP 和同名 `.sha256` 附件后，客户端才会提示新版本。
+
+## v0.1.6 更新
+
+- 新增标题栏和托盘菜单的「检查更新」，默认启动检查，可关闭并保存选择。
+- 支持显示更新说明、下载进度、取消下载、SHA-256 与包内清单校验；EXE 便携版可退出、备份、替换并自动重启，失败时尝试恢复。
+- GitHub 接口被限流或暂时不可用时尝试公开发布页；记住限流恢复时间，自动检查间隔为 6 小时，手动检查不受该间隔限制。
+- 修复源码启动时缺少 System.Xml 引用；改善旧列表 Flash 游戏的元数据补全与插件检测脚本接管。
 
 ## v0.1.5 更新
 
@@ -49,5 +66,14 @@
 ## 从源码构建
 
 在 Windows x64 的项目目录中打开 Windows PowerShell，运行 `.\Build-Release.ps1`。生成的 ZIP 和 SHA-256 文件位于 `dist`。开发时也可使用 `启动游戏小窗.cmd` 从源码启动。
+
+## 发布可供小窗更新的版本
+
+1. 修改 `ReleaseVersion.cs` 中的 `Number`，例如 `0.1.7`。程序菜单、EXE 版本信息和便携包文件名均使用此版本号。补充 README 的版本更新说明。
+2. 由负责人或授权人员运行 `Build-Release.ps1`，在 `dist` 中生成版本对应的 ZIP 和 `.zip.sha256`。脚本自动生成包内 `update-manifest.json`，包含版本、文件大小及 SHA-256。传入 `-Version` 时必须与源码版本一致。
+3. 将这版源代码提交并上传 GitHub，为该提交创建对应标签，例如 `v0.1.7`。发布正式 GitHub Release，填写更新说明，并上传 `MiniGameWindow-v0.1.7-win-x64.zip` 和 `MiniGameWindow-v0.1.7-win-x64.zip.sha256` 两个附件。附件上传完整后再将 Release 发布并标为 Latest。
+4. 用户点击「检查更新」或在下次启动时检查，即可获取新版。仅推送源码、仅创建标签、草稿和预发布版本均不会作为正式更新提供。
+
+ZIP 应使用本项目打包脚本生成的完整便携包，其中的清单和 `Apply-Update.ps1` 会随包分发。首次发布带更新功能的版本前，需要人工验证正常升级、取消下载、网络中断、程序文件占用与失败恢复，并确认游戏列表、登录和窗口设置保留。
 
 第三方依赖见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。

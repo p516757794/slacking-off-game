@@ -28,8 +28,10 @@ try {
     $surfaceSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'WindowSurface.cs'), $gbk)
     $resizeSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'WindowResize.cs'), $gbk)
     $runtimeSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'WebViewRuntime.cs'), $gbk)
-    $references = @('System.dll', 'System.Core.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Net.Http.dll', $coreAssembly, $formsAssembly)
-    $sources = @($windowSource, $shortcutSource, $douyinSource, $captionSource, $resizeSource, $surfaceSource, $runtimeSource) -join [Environment]::NewLine
+    $updateSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'AppUpdater.cs'), $gbk)
+    $versionSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ReleaseVersion.cs'), $gbk)
+    $references = @('System.dll', 'System.Core.dll', 'System.Windows.Forms.dll', 'System.Drawing.dll', 'System.Net.Http.dll', 'System.Xml.dll', 'System.Runtime.Serialization.dll', 'System.IO.Compression.dll', 'System.IO.Compression.FileSystem.dll', $coreAssembly, $formsAssembly)
+    $sources = @($windowSource, $shortcutSource, $douyinSource, $captionSource, $resizeSource, $surfaceSource, $runtimeSource, $versionSource, $updateSource) -join [Environment]::NewLine
     Add-Type -TypeDefinition $sources -Language CSharp -ReferencedAssemblies $references -IgnoreWarnings
     [MiniGameWindow.GameWindow]::Run($PSScriptRoot)
 }

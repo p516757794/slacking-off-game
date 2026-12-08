@@ -1,6 +1,9 @@
 using System;
 using System.Windows.Forms;
 
+[assembly: System.Reflection.AssemblyVersion(MiniGameWindow.ReleaseVersion.Assembly)]
+[assembly: System.Reflection.AssemblyFileVersion(MiniGameWindow.ReleaseVersion.Assembly)]
+
 namespace MiniGameWindow
 {
     internal static class Program
